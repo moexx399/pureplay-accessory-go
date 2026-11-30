@@ -12,8 +12,20 @@ func startClient(t *testing.T, m *mockPureplay, tokens TokenStore) (*Client, con
 	t.Helper()
 	c := New(Config{URL: m.url(), ClientName: "Test App", Tokens: tokens, RefreshInterval: -1, Logf: t.Logf})
 	ctx, cancel := context.WithCancel(context.Background())
-	go c.Run(ctx)
-	t.Cleanup(cancel)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Run(ctx)
+	}()
+	// Wait for Run to return: it logs through t.Logf, which must not be called after the test ends.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("client did not stop within 5s of cancel")
+		}
+	})
 	waitFor(t, "connected", func() bool { return c.Status().State == StateConnected })
 	waitFor(t, "snapshot", func() bool { return c.State().Active() != nil })
 	return c, cancel
