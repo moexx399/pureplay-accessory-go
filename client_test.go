@@ -1,0 +1,203 @@
+package accessory
+
+import (
+	"context"
+	"math"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func startClient(t *testing.T, m *mockPureplay, tokens TokenStore) (*Client, context.CancelFunc) {
+	t.Helper()
+	c := New(Config{URL: m.url(), ClientName: "Test App", Tokens: tokens, RefreshInterval: -1, Logf: t.Logf})
+	ctx, cancel := context.WithCancel(context.Background())
+	go c.Run(ctx)
+	t.Cleanup(cancel)
+	waitFor(t, "connected", func() bool { return c.Status().State == StateConnected })
+	waitFor(t, "snapshot", func() bool { return c.State().Active() != nil })
+	return c, cancel
+}
+
+func TestPairingSavesTokenAndReusesIt(t *testing.T) {
+	m := newMock(t)
+	tokens := FileTokenStore(filepath.Join(t.TempDir(), "token.json"))
+	c, cancel := startClient(t, m, tokens)
+	if !c.CanControl() {
+		t.Fatalf("no control: %+v", c.Status())
+	}
+	if tok, _ := tokens.Load(); tok.Token != "PPA-TEST-1" {
+		t.Fatalf("token not saved: %+v", tok)
+	}
+	if m.binaryIgnored != 0 {
+		t.Fatalf("client sent %d binary frames; Pureplay ignores those", m.binaryIgnored)
+	}
+	cancel()
+	waitFor(t, "stopped", func() bool { return c.Status().State == StateOffline })
+
+	// a second run with the saved token is not prompted again
+	startClient(t, m, tokens)
+	if m.prompts != 1 || m.pairs != 2 {
+		t.Fatalf("prompts %d, pairs %d; want 1 prompt over 2 pairings", m.prompts, m.pairs)
+	}
+}
+
+func TestStateFromSnapshot(t *testing.T) {
+	m := newMock(t)
+	c, _ := startClient(t, m, nil)
+	s := c.State()
+	p := s.Active()
+	if p.Name != "Tester" || p.ClubName() != "Modern 7-Iron" || len(p.Bag) != 5 {
+		t.Fatalf("player: %+v", p)
+	}
+	if s.Mode() != ModeCourse || !s.OnTee() || s.OnGreen() {
+		t.Errorf("mode %s, onTee %v, onGreen %v", s.Mode(), s.OnTee(), s.OnGreen())
+	}
+	if d, ok := s.DistanceToPinM(); !ok || d != 300 {
+		t.Errorf("distance %v %v", d, ok)
+	}
+	if h, ok := s.ElevationToPinM(); !ok || h != 2 {
+		t.Errorf("elevation %v %v", h, ok)
+	}
+}
+
+func TestClubCommands(t *testing.T) {
+	m := newMock(t)
+	c, _ := startClient(t, m, nil)
+	ctx := context.Background()
+	club := func() string { return c.State().Active().ClubID }
+
+	if _, err := c.ClubNext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m.event("player.club_changed", ClubChanged{PlayerID: 0, Current: ptr("GapWedge"), CurrentClubID: ptr("gw")}, nil)
+	waitFor(t, "club change event", func() bool { return club() == "gw" })
+
+	// two clubs share GapWedge: by type gets the first, by name the 52°
+	if r, err := c.ClubByType(ctx, "GapWedge"); err != nil || *r.ClubID != "gw" {
+		t.Fatalf("by type: %v %v", r.ClubID, err)
+	}
+	if r, err := c.ClubByName(ctx, "52°"); err != nil || *r.ClubID != "w52" {
+		t.Fatalf("by name: %v %v", r.ClubID, err)
+	}
+	if _, err := c.ClubByType(ctx, "Wood3"); !IsCommandError(err, "bad_request") {
+		t.Fatalf("missing club: %v", err)
+	}
+
+	// putter toggle goes to the putter and back to the club held before it
+	m.event("player.club_changed", ClubChanged{PlayerID: 0, Current: ptr("Iron7"), CurrentClubID: ptr("i7")}, nil)
+	waitFor(t, "7 iron", func() bool { return club() == "i7" })
+	if r, err := c.PutterToggle(ctx); err != nil || *r.ClubID != "pt" {
+		t.Fatalf("to putter: %v %v", r.ClubID, err)
+	}
+	m.event("player.club_changed", ClubChanged{PlayerID: 0, Current: ptr("Putter"), CurrentClubID: ptr("pt")}, nil)
+	waitFor(t, "putter", func() bool { return club() == "pt" })
+	if r, err := c.PutterToggle(ctx); err != nil || *r.ClubID != "i7" {
+		t.Fatalf("back from putter: %v %v", r.ClubID, err)
+	}
+}
+
+func TestAimHelpers(t *testing.T) {
+	m := newMock(t)
+	c, _ := startClient(t, m, nil)
+	ctx := context.Background()
+	near := func(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
+
+	// no aim marker: rotate from the pin (300, 0), not the world origin
+	r, err := c.AimRotate(ctx, 90)
+	if err != nil || r.Aim == nil || !near(r.Aim[0], 0) || !near(r.Aim[1], 300) {
+		t.Fatalf("rotate 90° right from the pin: %v %v", r.Aim, err)
+	}
+	if a := c.State().Active().Aim; a == nil || !near(a[1], 300) {
+		t.Fatalf("state aim not updated from the reply: %v", a)
+	}
+	if r, err = c.AimMove(ctx, 10, 0); err != nil || !near(r.Aim[1], 310) {
+		t.Fatalf("move 10 m farther: %v %v", r.Aim, err)
+	}
+	if r, err = c.AimAt(ctx, 50, -5); err != nil || !near(r.Aim[0], 50) || !near(r.Aim[2], 2) {
+		t.Fatalf("aim at: %v %v", r.Aim, err)
+	}
+	if r, err = c.AimReset(ctx); err != nil || r.Aim != nil {
+		t.Fatalf("reset: %v %v", r.Aim, err)
+	}
+	if _, err = c.AimMove(ctx, -400, 0); !IsCommandError(err, "bad_request") {
+		t.Fatalf("behind the ball should be refused: %v", err)
+	}
+}
+
+func TestReadOnlyRefusesCommands(t *testing.T) {
+	m := newMock(t)
+	m.scopes = []string{"read"}
+	c, _ := startClient(t, m, nil)
+	if c.CanControl() {
+		t.Fatal("read-only pairing reported control")
+	}
+	if _, err := c.ClubNext(context.Background()); !IsCommandError(err, "forbidden_scope") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRemovedAppClearsTokenAndPairsAgain(t *testing.T) {
+	m := newMock(t)
+	tokens := &MemoryTokenStore{}
+	c, _ := startClient(t, m, tokens)
+	m.newToken = "PPA-TEST-2"
+	m.closeWith(CloseUnauthorised)
+	waitFor(t, "re-paired with a new token", func() bool { tok, _ := tokens.Load(); return tok.Token == "PPA-TEST-2" })
+	waitFor(t, "connected again", func() bool { return c.Status().State == StateConnected })
+}
+
+func TestDeniedStopsUntilRetry(t *testing.T) {
+	m := newMock(t)
+	c, _ := startClient(t, m, nil)
+	m.closeWith(CloseForbidden)
+	waitFor(t, "denied", func() bool { return c.Status().State == StateDenied })
+	time.Sleep(1500 * time.Millisecond)
+	if c.Status().State != StateDenied {
+		t.Fatal("reconnected by itself after a denial")
+	}
+	c.Retry()
+	waitFor(t, "connected after Retry", func() bool { return c.Status().State == StateConnected })
+}
+
+func TestSeqGapAndShotsResync(t *testing.T) {
+	m := newMock(t)
+	c, _ := startClient(t, m, nil)
+	before := len(m.sent("state.get"))
+	m.skipSeq()
+	m.event("player.aim_changed", AimChanged{PlayerID: 0, Current: &Vec3{1, 2, 3}}, nil)
+	waitFor(t, "state.get after a seq gap", func() bool { return len(m.sent("state.get")) > before })
+
+	before = len(m.sent("state.get"))
+	m.event("shot.launched", ShotLaunched{ShotID: "s1", BallSpeedMs: ptr(60.0)}, nil)
+	m.event("shot.completed", ShotCompleted{ShotID: "s1", CarryM: ptr(150.0), TotalM: ptr(160.0)}, nil)
+	waitFor(t, "last shot", func() bool { s := c.State(); return s.LastShot != nil && s.ShotsCompleted == 1 })
+	if ls := c.State().LastShot; *ls.BallSpeedMs != 60 || *ls.CarryM != 150 {
+		t.Errorf("last shot %+v", ls)
+	}
+	waitFor(t, "state.get after a shot", func() bool { return len(m.sent("state.get")) > before })
+}
+
+func TestEventsCallback(t *testing.T) {
+	m := newMock(t)
+	got := make(chan Event, 10)
+	c := New(Config{URL: m.url(), ClientName: "Test App", RefreshInterval: -1})
+	c.OnEvent(func(e Event) {
+		if e.Name == "lie.changed" {
+			got <- e
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go c.Run(ctx)
+	waitFor(t, "connected", func() bool { return c.Status().State == StateConnected })
+	m.event("lie.changed", LieChanged{PlayerID: 0, Surface: ptr("Fairway")}, nil)
+	select {
+	case e := <-got:
+		if c.State().Lie() != "Fairway" || e.Seq == 0 {
+			t.Errorf("lie %q, seq %d", c.State().Lie(), e.Seq)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no lie.changed callback")
+	}
+}
