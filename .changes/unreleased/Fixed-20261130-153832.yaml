@@ -1,0 +1,3 @@
+kind: Fixed
+body: Test helper now waits for the client to stop before a test ends, fixing a data race reported by go test -race.
+time: 2026-11-30T15:38:32.5134086-06:00
