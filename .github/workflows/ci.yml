@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test
+        run: go test -race ./...
+
+  changelog:
+    # Every PR needs a changie entry in .changes/unreleased.
+    # Add the `skip-changelog` label for changes users won't notice.
+    # Release PRs are exempt: `changie batch` consumes the unreleased entries.
+    if: >-
+      github.event_name == 'pull_request' &&
+      !startsWith(github.head_ref, 'release/') &&
+      !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require a changie entry
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          added=$(git diff --name-only --diff-filter=A "origin/${BASE_REF}...HEAD" -- .changes/unreleased/)
+          if [ -z "$added" ]; then
+            echo "::error::No changelog entry. Run 'changie new' and commit the file in .changes/unreleased, or add the skip-changelog label."
+            exit 1
+          fi
+          echo "Changelog entries:"
+          echo "$added"

@@ -88,6 +88,16 @@ These were found against real Pureplay builds (November 2026):
 - every command helper;
 - the derived state, including the stale-data cases above.
 
+## Changes and releases
+
+The changelog is managed by [changie](https://changie.dev). Every PR adds an entry (CI checks for one unless the PR has the `skip-changelog` label):
+
+```
+changie new
+```
+
+To cut a release, run the **Prepare release** workflow from the Actions tab. It batches the entries in `.changes/unreleased` into a new version (worked out from the change kinds, or the bump you pick), updates `CHANGELOG.md` and opens a `release/vX.Y.Z` PR. Merging that PR runs **Release**, which tags the version and publishes a GitHub release with the notes. While the module is below v1, breaking changes bump the minor version.
+
 ## License
 
 None chosen yet. Add a `LICENSE` file before publishing (MIT and Apache-2.0 are common for Go libraries).

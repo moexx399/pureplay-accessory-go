@@ -1,0 +1,35 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+/bin/
+/dist/
+/examples/*/watch
+/examples/*/*.exe
+
+# Test and coverage output
+*.test
+*.out
+coverage.*
+*.coverprofile
+profile.cov
+
+# Go workspace files (local only)
+go.work
+go.work.sum
+
+# Environment and local secrets
+.env
+.env.*
+pairing-token.json
+*-token.json
+
+# Editors and OS files
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
