@@ -52,6 +52,31 @@ type Wind struct {
 	DirDeg float64 `json:"dirDeg"`
 }
 
+// MetresPerSecondToMph converts a wind speed.
+const MetresPerSecondToMph = 2.2369362920544
+
+// WorldBearing is the compass bearing (0 = north, 90 = east) of the line from one world position to
+// another, taking world +Y as north and +X as east. northOffsetDeg corrects that if a course's axes
+// turn out to differ: it is added to the result.
+func WorldBearing(from, to Vec3, northOffsetDeg float64) float64 {
+	b := math.Atan2(to[0]-from[0], to[1]-from[1])*180/math.Pi + northOffsetDeg
+	return math.Mod(math.Mod(b, 360)+360, 360)
+}
+
+// WindAlong turns the round's wind (a compass bearing, API 1.1 settings.conditions) into wind
+// relative to the line from one position to another. nil when the conditions carry no wind.
+func WindAlong(c *Conditions, from, to Vec3, northOffsetDeg float64) *Wind {
+	if c == nil || c.WindSpeedMs == nil {
+		return nil
+	}
+	w := &Wind{Mph: *c.WindSpeedMs * MetresPerSecondToMph}
+	if c.WindTowardDeg != nil {
+		d := *c.WindTowardDeg - WorldBearing(from, to, northOffsetDeg)
+		w.DirDeg = math.Mod(math.Mod(d, 360)+360, 360)
+	}
+	return w
+}
+
 // Components splits the wind into head (positive = into you, negative = helping) and cross
 // (positive = blowing to the right) parts, in mph.
 func (w Wind) Components() (head, cross float64) {

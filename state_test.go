@@ -1,6 +1,7 @@
 package accessory
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -37,6 +38,21 @@ func TestOnGreenOnTee(t *testing.T) {
 	tee := course(Player{Club: "Putter", Ball: ball, Hole: &PlayerHole{Strokes: 0, OnGreen: true}}, "Green")
 	if tee.OnGreen() || !tee.OnTee() {
 		t.Errorf("stale tee: onGreen %v onTee %v", tee.OnGreen(), tee.OnTee())
+	}
+	// seen live: putting course (Ozarks National, "Putting" tees, par 2): the first stroke is on the green
+	putBall := &Vec3{52 - 3.2, 22.4, 0.7}
+	if !course(Player{Club: "Putter", Ball: putBall, Hole: &PlayerHole{Strokes: 0, OnGreen: true}}, "Green").OnGreen() {
+		t.Error("putting-course tee is on the green")
+	}
+	if course(Player{Ball: putBall, Hole: &PlayerHole{Strokes: 0, OnGreen: false}}, "Green").OnGreen() {
+		t.Error("near the pin but the snapshot says off the green")
+	}
+	// putting: on the green, or the putter off the green, but not a leftover putter on the tee
+	if !course(Player{Club: "Putter", Ball: ball, Hole: &PlayerHole{Strokes: 2}}, "Fringe").Putting() {
+		t.Error("putter from the fringe is putting")
+	}
+	if tee.Putting() || course(Player{Club: "Iron7", Ball: ball, Hole: &PlayerHole{Strokes: 2}}, "Fairway").Putting() {
+		t.Error("leftover putter on the tee, or an iron, is not putting")
 	}
 	green := course(Player{Ball: ball, Hole: &PlayerHole{Strokes: 2, OnGreen: true}}, "Fairway")
 	if !green.OnGreen() || green.OnTee() {
@@ -135,3 +151,107 @@ func TestApproachPlaysLike(t *testing.T) {
 		t.Errorf("lie: %+v", a)
 	}
 }
+
+// Seen live (API 1.1, 2026-11-30): the Mountain Range driving range is a 7-hole "course" with a par,
+// and only session.mode says it is a range.
+func TestDrivingRangeFromSessionMode(t *testing.T) {
+	rng := State{Session: &Session{APIMinorVersion: 1, Mode: "DrivingRange", MatchActive: true, Drill: json.RawMessage("null")},
+		Course: &Course{CourseID: "MountainRange", DisplayName: "Mountain Range", HoleCount: 7, TotalPar: 27},
+		Hole:   &Hole{Number: 1, Par: 4}, Readiness: &Readiness{PlayerID: ptr(0), Ready: true},
+		Players: map[int]Player{0: {Club: "Driver", Hole: &PlayerHole{Strokes: 0}}}}
+	if rng.Mode() != ModeRange || rng.IsCourse() || !rng.IsPractice() || rng.OnTee() {
+		t.Errorf("driving range: mode %s, course %v, practice %v, onTee %v", rng.Mode(), rng.IsCourse(), rng.IsPractice(), rng.OnTee())
+	}
+	// a drill also counts as practice
+	drill := rng
+	drill.Session = &Session{MatchActive: true, Mode: "", Drill: json.RawMessage(`{"id":"wedges"}`)}
+	if drill.Mode() != ModeRange {
+		t.Error("drill not practice")
+	}
+	// an 18-hole round with a non-practice mode, and an older build without mode, stay courses
+	round := rng
+	round.Session = &Session{MatchActive: true, Mode: "Stroke"}
+	round.Course = &Course{HoleCount: 18}
+	old := round
+	old.Session = &Session{MatchActive: true}
+	if round.Mode() != ModeCourse || old.Mode() != ModeCourse {
+		t.Errorf("round %s, older build %s", round.Mode(), old.Mode())
+	}
+	// the new fields decode from Pureplay's JSON (note its "aPIversion" spelling)
+	var s Session
+	json.Unmarshal([]byte(`{"aPIversion":1,"apiMinorVersion":1,"mode":"DrivingRange","drill":null,"matchActive":true}`), &s)
+	if s.APIVersion != 1 || s.APIMinorVersion != 1 || s.Mode != "DrivingRange" {
+		t.Errorf("decoded %+v", s)
+	}
+}
+
+// Seen live (2026-12-02): readiness stays true while the ball flies; the monitor's own state says
+// whether a ball is down.
+func TestLaunchMonitorAndInFlight(t *testing.T) {
+	tr := newTracker()
+	tr.apply("state.snapshot", json.RawMessage(`{"launchMonitor":{"name":"Square Omni","connection":"Connected","connected":true,"readyState":"NotReady","ballDetection":true,"ballDetected":false,"armed":false}}`))
+	if s := tr.copy(); s.LaunchMonitor == nil || s.LaunchMonitor.BallReady() || s.InFlight {
+		t.Fatalf("snapshot: %+v", s.LaunchMonitor)
+	}
+	tr.apply("launch_monitor.ready_changed", json.RawMessage(`{"name":"Square Omni","connection":"Connected","connected":true,"readyState":"BallDetected","ballDetection":true,"ballDetected":true,"armed":true}`))
+	if !tr.copy().LaunchMonitor.BallReady() {
+		t.Error("ball detected and armed")
+	}
+	tr.apply("shot.launched", json.RawMessage(`{"shotId":"a","playerId":0,"ballSpeedMs":40}`))
+	if !tr.copy().InFlight {
+		t.Error("in flight after launch")
+	}
+	tr.apply("shot.completed", json.RawMessage(`{"shotId":"a","playerId":0}`))
+	if tr.copy().InFlight {
+		t.Error("landed after completed")
+	}
+	tr.apply("shot.launched", json.RawMessage(`{"shotId":"b","playerId":0}`))
+	tr.apply("shot.cancelled", json.RawMessage(`{"shotId":"b"}`))
+	if tr.copy().InFlight {
+		t.Error("cancelled shot is not in flight")
+	}
+	var nilLM *LaunchMonitor
+	if nilLM.BallReady() {
+		t.Error("nil monitor")
+	}
+}
+
+func TestLieEffectAndWind(t *testing.T) {
+	tr := newTracker()
+	tr.apply("state.snapshot", json.RawMessage(`{"settings":{"format":"StrokePlay","conditions":{"wind":"LightBreeze","windSpeedMs":2.579,"windTowardDeg":0}},
+		"lie":{"surface":"Rough","powerMinPct":85,"powerMaxPct":95,"spinMinPct":60,"spinMaxPct":80,"elevationToAimM":3.2,"elevationToPinM":-1.4}}`))
+	s := tr.copy()
+	if s.Conditions == nil || *s.Conditions.WindSpeedMs != 2.579 || s.LieEffect == nil || *s.LieEffect.PowerMinPct != 85 || *s.LieEffect.ElevationToPinM != -1.4 {
+		t.Fatalf("snapshot: %+v %+v", s.Conditions, s.LieEffect)
+	}
+	tr.apply("lie.changed", json.RawMessage(`{"playerId":1,"surface":"Fairway","powerMinPct":100,"powerMaxPct":100,"spinMinPct":100,"spinMaxPct":100,"elevationToAimM":null,"elevationToPinM":null}`))
+	tr.apply("match.settings_changed", json.RawMessage(`{"matchId":"m","settings":{"conditions":{"windSpeedMs":4.6,"windTowardDeg":225}}}`))
+	s = tr.copy()
+	if s.Lie() != "Fairway" || *s.LieEffect.PowerMaxPct != 100 || s.LieEffect.ElevationToPinM != nil || *s.Conditions.WindTowardDeg != 225 {
+		t.Fatalf("events: %q %+v %+v", s.Lie(), s.LieEffect, s.Conditions)
+	}
+	tr.apply("state.snapshot", json.RawMessage(`{"settings":null,"lie":null}`))
+	if s = tr.copy(); s.Conditions != nil || s.LieEffect != nil {
+		t.Fatal("cleared at the menu")
+	}
+
+	// wind toward north, shot played north: helping; played south: into you; played east: right to left
+	c := &Conditions{WindSpeedMs: ptrF(10 / MetresPerSecondToMph), WindTowardDeg: ptrF(0)}
+	for _, tc := range []struct {
+		to  Vec3
+		dir float64
+	}{{Vec3{0, 100, 0}, 0}, {Vec3{0, -100, 0}, 180}, {Vec3{100, 0, 0}, 270}, {Vec3{-100, 0, 0}, 90}} {
+		w := WindAlong(c, Vec3{}, tc.to, 0)
+		if math.Abs(w.Mph-10) > 1e-9 || math.Abs(w.DirDeg-tc.dir) > 1e-9 {
+			t.Errorf("to %v: %+v, want dir %v", tc.to, w, tc.dir)
+		}
+	}
+	if head, _ := WindAlong(c, Vec3{}, Vec3{0, -100, 0}, 0).Components(); math.Abs(head-10) > 1e-9 {
+		t.Errorf("into you: head %v", head)
+	}
+	if WindAlong(nil, Vec3{}, Vec3{1, 1, 0}, 0) != nil {
+		t.Error("no conditions")
+	}
+}
+
+func ptrF(v float64) *float64 { return &v }

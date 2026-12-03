@@ -1,0 +1,3 @@
+kind: Fixed
+body: Mode, IsCourse and OnTee read the session mode Pureplay now sends (API 1.1), so a driving range built as a small course (Mountain Range) is practice, not a course; Session gains Mode, Drill and APIMinorVersion
+time: 2026-11-30T16:30:00.0000000-08:00

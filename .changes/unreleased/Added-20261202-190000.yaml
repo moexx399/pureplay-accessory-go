@@ -1,0 +1,3 @@
+kind: Added
+body: 'API 1.1 wind and lie effect: State.Conditions (settings.conditions, kept current by match.settings_changed), State.LieEffect (power/spin range and elevations from the lie), and WindAlong/WorldBearing to turn the compass wind into wind along a shot.'
+time: 2026-12-02T19:00:00.0000000-06:00

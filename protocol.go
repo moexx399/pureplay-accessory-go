@@ -75,13 +75,18 @@ func (r *Readiness) Allows(cmd string) bool {
 
 // Session is the snapshot's session section.
 type Session struct {
-	APIVersion   int     `json:"apiVersion"`
-	MatchID      *string `json:"matchId"`
-	Phase        string  `json:"phase"`
-	IsTeamGame   bool    `json:"isTeamGame"`
-	ScoringModel *string `json:"scoringModel"`
-	MatchActive  bool    `json:"matchActive"`
-	Paused       bool    `json:"paused"`
+	APIVersion      int `json:"apiVersion"`
+	APIMinorVersion int `json:"apiMinorVersion"` // 1 and later send Mode and Drill
+	// Mode is what the player is doing, e.g. "DrivingRange" (sent from API 1.1, late November 2026
+	// builds). Empty on older builds.
+	Mode         string          `json:"mode"`
+	Drill        json.RawMessage `json:"drill"` // the practice drill, when one is running (null otherwise)
+	MatchID      *string         `json:"matchId"`
+	Phase        string          `json:"phase"`
+	IsTeamGame   bool            `json:"isTeamGame"`
+	ScoringModel *string         `json:"scoringModel"`
+	MatchActive  bool            `json:"matchActive"`
+	Paused       bool            `json:"paused"`
 }
 
 // Course is the snapshot's course section. Practice areas report HoleCount 0.
@@ -145,19 +150,76 @@ type Lie struct {
 	SlopeUpDownDeg    *float64 `json:"slopeUpDownDeg"`
 	SlopeLeftRightDeg *float64 `json:"slopeLeftRightDeg"`
 	SlopeFrame        string   `json:"slopeFrame"`
+	LieEffect
+}
+
+// LieEffect is what the lie does to the next shot, sent with the lie from API 1.1. The four
+// percentages are the range of a full shot the lie leaves (100 and 100 = no penalty), as Pureplay
+// shows it before the swing. The elevations are the aim marker's and the pin's height above the
+// ball in metres, uphill positive; nil when there is no pin.
+type LieEffect struct {
+	PowerMinPct     *float64 `json:"powerMinPct"`
+	PowerMaxPct     *float64 `json:"powerMaxPct"`
+	SpinMinPct      *float64 `json:"spinMinPct"`
+	SpinMaxPct      *float64 `json:"spinMaxPct"`
+	ElevationToAimM *float64 `json:"elevationToAimM"`
+	ElevationToPinM *float64 `json:"elevationToPinM"`
+}
+
+// Conditions is the round's weather and course setup (settings.conditions, API 1.1).
+type Conditions struct {
+	Weather     string   `json:"weather"`
+	Wind        string   `json:"wind"`        // e.g. "ModerateBreeze"
+	WindSpeedMs *float64 `json:"windSpeedMs"` // the wind blowing now
+	// WindTowardDeg is the compass bearing the wind blows toward (0 = north, 90 = east), not
+	// relative to the shot.
+	WindTowardDeg   *float64 `json:"windTowardDeg"`
+	GreenSpeedStimp *float64 `json:"greenSpeedStimp"`
+	GreenFirmness   string   `json:"greenFirmness"`
+	FairwayFirmness string   `json:"fairwayFirmness"`
+	ElevationM      *float64 `json:"elevationM"` // the course's altitude
+}
+
+// Settings is the round as configured (snapshot "settings", match.started and
+// match.settings_changed, API 1.1). Only the parts this package reads are decoded.
+type Settings struct {
+	Format       string      `json:"format"`
+	ScoringModel *string     `json:"scoringModel"`
+	Holes        []int       `json:"holes"`
+	DefaultTee   *string     `json:"defaultTee"`
+	Conditions   *Conditions `json:"conditions"`
+}
+
+// LaunchMonitor is the launch monitor as Pureplay sees it (snapshot section "launchMonitor" and the
+// launch_monitor.ready_changed / armed / disarmed events, sent by API 1.1 builds).
+type LaunchMonitor struct {
+	Name          string `json:"name"`       // e.g. "Square Omni"
+	Connection    string `json:"connection"` // e.g. "Connected"
+	Connected     bool   `json:"connected"`
+	ReadyState    string `json:"readyState"`    // e.g. "NotReady", "BallDetected"
+	BallDetection bool   `json:"ballDetection"` // the monitor can tell whether a ball is down
+	BallDetected  bool   `json:"ballDetected"`
+	Armed         bool   `json:"armed"`
+}
+
+// BallReady reports that the monitor sees a ball and is armed for the shot.
+func (l *LaunchMonitor) BallReady() bool {
+	return l != nil && l.Connected && l.BallDetected && l.Armed
 }
 
 // Snapshot is the full state (event "state.snapshot"). Sections that don't apply are nil.
 type Snapshot struct {
-	Session   *Session         `json:"session"`
-	Course    *Course          `json:"course"`
-	Hole      *Hole            `json:"hole"`
-	Turn      *Turn            `json:"turn"`
-	Players   []SnapshotPlayer `json:"players"`
-	Shot      json.RawMessage  `json:"shot"`
-	Readiness *Readiness       `json:"readiness"`
-	Lie       *Lie             `json:"lie"`
-	Ruling    json.RawMessage  `json:"ruling"`
+	Session       *Session         `json:"session"`
+	LaunchMonitor *LaunchMonitor   `json:"launchMonitor"`
+	Settings      *Settings        `json:"settings"`
+	Course        *Course          `json:"course"`
+	Hole          *Hole            `json:"hole"`
+	Turn          *Turn            `json:"turn"`
+	Players       []SnapshotPlayer `json:"players"`
+	Shot          json.RawMessage  `json:"shot"`
+	Readiness     *Readiness       `json:"readiness"`
+	Lie           *Lie             `json:"lie"`
+	Ruling        json.RawMessage  `json:"ruling"`
 }
 
 // Event payloads for the events this package reads; decode others from Event.Data yourself.
@@ -228,6 +290,7 @@ type LieChanged struct {
 	SlopeUpDownDeg    *float64 `json:"slopeUpDownDeg"`
 	SlopeLeftRightDeg *float64 `json:"slopeLeftRightDeg"`
 	Reason            string   `json:"reason"`
+	LieEffect
 }
 
 // Event is one event as received. Data is the payload; decode it into the matching type above.

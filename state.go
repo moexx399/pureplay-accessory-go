@@ -3,6 +3,7 @@ package accessory
 import (
 	"encoding/json"
 	"math"
+	"strings"
 )
 
 // Player is one player as last reported (snapshot plus later events).
@@ -67,6 +68,15 @@ type State struct {
 	Players        map[int]Player
 	LastShot       *LastShot
 	ShotsCompleted int // completed shots seen on this connection
+	// LaunchMonitor is the monitor's state (ball detected, armed), or nil on builds that don't send it.
+	LaunchMonitor *LaunchMonitor
+	// InFlight: a shot was launched and hasn't completed yet. Pureplay's readiness stays "ready"
+	// while the ball flies, so this is the way to tell.
+	InFlight bool
+	// LieEffect is the current lie's power/spin range and elevations (API 1.1), nil before one is seen.
+	LieEffect *LieEffect
+	// Conditions is the round's weather, wind included (API 1.1), nil outside a round.
+	Conditions *Conditions
 }
 
 // State returns a copy of the current state.
@@ -116,10 +126,26 @@ func (s State) Mode() Mode {
 	}
 }
 
-// IsCourse reports a round on a real course hole.
+// IsCourse reports a round on a real course hole. Driving ranges can be built as small courses
+// (Mountain Range reports 7 holes and a par), so a session Mode that says practice wins.
 func (s State) IsCourse() bool {
-	return s.Session != nil && s.Session.MatchActive && s.Course != nil && s.Course.HoleCount > 0 &&
+	return s.Session != nil && s.Session.MatchActive && !s.IsPractice() && s.Course != nil && s.Course.HoleCount > 0 &&
 		s.Hole != nil && s.Hole.Number > 0 && s.Hole.Par > 0
+}
+
+// IsPractice reports a practice session from Pureplay's own session mode ("DrivingRange", or any
+// mode naming a range or practice) or a running drill. Older builds don't send these; then it is false
+// and Mode falls back to the hole count.
+func (s State) IsPractice() bool {
+	if s.Session == nil {
+		return false
+	}
+	m := strings.ToLower(s.Session.Mode)
+	if strings.Contains(m, "range") || strings.Contains(m, "practice") {
+		return true
+	}
+	d := strings.TrimSpace(string(s.Session.Drill))
+	return d != "" && d != "null"
 }
 
 // Pin is the current hole's pin, or nil.
@@ -170,9 +196,15 @@ func (s State) OnTee() bool {
 	return s.IsCourse() && p != nil && p.Hole != nil && p.Hole.Strokes == 0
 }
 
-// OnGreen reports that the active ball is on the green. Pureplay's lie and club can still say
-// "Green" / "Putter" from the previous hole when the player is on the next tee, so the snapshot's
-// per-hole flag and stroke count decide; the lie is only a fallback.
+// teeOnGreenM is how close to this hole's pin a ball that hasn't been played yet must be for
+// Pureplay's on-green flag to count. Putting-course holes start on the green (up to about 25 yd);
+// a real tee is much further away.
+const teeOnGreenM = 40
+
+// OnGreen reports that the active ball is on the green. Pureplay's lie, club and per-hole on-green
+// flag can still say "Green" / "Putter" from the previous hole when the player is on the next tee,
+// so before the first stroke the flag only counts when the ball is near this hole's pin (putting
+// courses, where every hole starts on the green). After that the flag decides; the lie is a fallback.
 func (s State) OnGreen() bool {
 	p := s.Active()
 	if p == nil {
@@ -180,12 +212,27 @@ func (s State) OnGreen() bool {
 	}
 	if p.Hole != nil {
 		if p.Hole.Strokes == 0 {
-			return false
+			pin := s.Pin()
+			if !p.Hole.OnGreen || p.Ball == nil || pin == nil {
+				return false
+			}
+			return math.Hypot(pin[0]-p.Ball[0], pin[1]-p.Ball[1]) < teeOnGreenM
 		}
 		return p.Hole.OnGreen
 	}
 	d, ok := s.DistanceToPinM()
 	return s.Lie() == "Green" && ok && d > 0 && d < 60
+}
+
+// Putting reports that the active player is putting: on the green, or holding the putter anywhere
+// but the tee (a putt from the fringe, or the putter on the range). A putter still in hand from the
+// last hole doesn't count on the next tee.
+func (s State) Putting() bool {
+	if s.OnGreen() {
+		return true
+	}
+	p := s.Active()
+	return p != nil && p.Club == "Putter" && !s.OnTee()
 }
 
 // ---------------------------------------------------------------- tracking (internal)
@@ -201,6 +248,10 @@ type tracker struct {
 	launches map[string]float64
 	last     *LastShot
 	shots    int
+	lm       *LaunchMonitor
+	flying   bool
+	effect   *LieEffect
+	cond     *Conditions
 }
 
 func newTracker() tracker {
@@ -240,9 +291,18 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 			return false
 		}
 		t.session, t.course, t.hole, t.turn, t.ready = s.Session, s.Course, s.Hole, s.Turn, s.Readiness
-		t.lie = ""
+		if s.LaunchMonitor != nil {
+			t.lm = s.LaunchMonitor
+		}
+		t.lie, t.effect = "", nil
 		if s.Lie != nil {
 			t.lie = str(s.Lie.Surface)
+			e := s.Lie.LieEffect
+			t.effect = &e
+		}
+		t.cond = nil
+		if s.Settings != nil {
+			t.cond = s.Settings.Conditions
 		}
 		seen := map[int]bool{}
 		for _, sp := range s.Players {
@@ -286,10 +346,30 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 		}
 	case "lie.changed":
 		var d LieChanged
-		if json.Unmarshal(raw, &d) == nil && d.Surface != nil {
-			t.lie = *d.Surface
+		if json.Unmarshal(raw, &d) == nil {
+			if d.Surface != nil {
+				t.lie = *d.Surface
+			}
+			e := d.LieEffect
+			t.effect = &e
 		}
+	case "match.settings_changed":
+		var d struct {
+			Settings *Settings `json:"settings"`
+		}
+		if json.Unmarshal(raw, &d) == nil && d.Settings != nil {
+			t.cond = d.Settings.Conditions
+		}
+	case "launch_monitor.ready_changed", "launch_monitor.armed", "launch_monitor.disarmed":
+		var d LaunchMonitor
+		if json.Unmarshal(raw, &d) == nil {
+			t.lm = &d
+		}
+	case "shot.initialized", "shot.cancelled":
+		t.flying = false
+		return true // a new shot setup refreshes the snapshot (see below)
 	case "shot.launched":
+		t.flying = true
 		var d ShotLaunched
 		if json.Unmarshal(raw, &d) == nil && d.BallSpeedMs != nil {
 			if len(t.launches) > 50 {
@@ -298,6 +378,7 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 			t.launches[d.ShotID] = *d.BallSpeedMs
 		}
 	case "shot.completed":
+		t.flying = false
 		var d ShotCompleted
 		if json.Unmarshal(raw, &d) == nil {
 			ls := &LastShot{ShotCompleted: d}
@@ -309,7 +390,7 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 		t.shots++
 		return true
 	case "context.invalidated", "turn.changed", "player.joined", "player.changed", "hole.started", "hole.completed",
-		"match.started", "match.ended", "match.paused", "match.resumed", "phase.changed", "shot.initialized", "shot.cancelled":
+		"match.started", "match.ended", "match.paused", "match.resumed", "phase.changed":
 		// Entering the driving range from the menu sends none of the course events, so phase changes
 		// and new shot setups also refresh the snapshot.
 		return true
@@ -318,7 +399,19 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 }
 
 func (t *tracker) copy() State {
-	s := State{LieSurface: t.lie, Players: map[int]Player{}, ShotsCompleted: t.shots}
+	s := State{LieSurface: t.lie, Players: map[int]Player{}, ShotsCompleted: t.shots, InFlight: t.flying}
+	if t.lm != nil {
+		v := *t.lm
+		s.LaunchMonitor = &v
+	}
+	if t.effect != nil {
+		v := *t.effect
+		s.LieEffect = &v
+	}
+	if t.cond != nil {
+		v := *t.cond
+		s.Conditions = &v
+	}
 	if t.session != nil {
 		v := *t.session
 		s.Session = &v
