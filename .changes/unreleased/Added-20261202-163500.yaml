@@ -1,3 +1,0 @@
-kind: Added
-body: State.LaunchMonitor (ball detected, armed; from the snapshot's launchMonitor section and launch_monitor.* events) and State.InFlight (launched, not yet completed; Pureplay's readiness stays "ready" while the ball flies)
-time: 2026-12-02T16:35:00.0000000-08:00

@@ -1,3 +1,0 @@
-kind: Fixed
-body: OnGreen is true before the first stroke when Pureplay says the ball is on the green and it is within 40 m of the pin, so putting courses (every hole starts on the green) read as on the green; a stale flag on a real tee still doesn't count
-time: 2026-11-30T17:00:00.0000000-08:00
