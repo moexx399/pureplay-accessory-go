@@ -29,10 +29,11 @@ type mockPureplay struct {
 	binaryIgnored int
 	pairs         int
 	prompts       int
+	version       int // protocol version sent in hello
 }
 
 func newMock(t *testing.T) *mockPureplay {
-	m := &mockPureplay{t: t, newToken: "PPA-TEST-1", scopes: []string{"read", "control"}}
+	m := &mockPureplay{t: t, newToken: "PPA-TEST-1", scopes: []string{"read", "control"}, version: 1}
 	m.snap = testSnapshot()
 	up := websocket.Upgrader{Subprotocols: []string{"binary"}}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,8 +43,9 @@ func newMock(t *testing.T) *mockPureplay {
 		}
 		m.mu.Lock()
 		m.conn, m.seq = c, 0
+		version := m.version
 		m.mu.Unlock()
-		m.write(map[string]any{"type": "hello", "data": map[string]any{"version": 1, "serverInstanceId": "srv-1", "gameVersion": "test"}})
+		m.write(map[string]any{"type": "hello", "data": map[string]any{"version": version, "serverInstanceId": "srv-1", "gameVersion": "test"}})
 		for {
 			mt, data, err := c.ReadMessage()
 			if err != nil {

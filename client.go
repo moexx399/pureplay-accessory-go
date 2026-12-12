@@ -367,6 +367,11 @@ func (c *Client) closed(conn *websocket.Conn, err error, refusal *apiError) time
 		close(ch)
 		delete(c.pending, id)
 	}
+	if c.halt && code == 0 {
+		// We closed the socket ourselves after stopping for good (an unsupported protocol
+		// version): keep that status rather than reporting Pureplay as unreachable.
+		return 0
+	}
 	switch code {
 	case CloseUnauthorised:
 		c.cfg.Tokens.Clear()

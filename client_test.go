@@ -172,6 +172,24 @@ func TestDeniedStopsUntilRetry(t *testing.T) {
 	waitFor(t, "connected after Retry", func() bool { return c.Status().State == StateConnected })
 }
 
+func TestUnsupportedVersionKeepsItsStatus(t *testing.T) {
+	m := newMock(t)
+	m.version = 2
+	c := New(Config{URL: m.url(), ClientName: "Test App", RefreshInterval: -1, Logf: t.Logf})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, "unsupported", func() bool { return c.Status().State == StateUnsupported })
+	time.Sleep(300 * time.Millisecond) // the socket close that follows must not overwrite it
+	if s := c.Status(); s.State != StateUnsupported {
+		t.Fatalf("status after the close: %s (%s), want unsupported", s.State, s.Message)
+	}
+	if n := len(m.sent("pair")); n != 0 {
+		t.Fatalf("sent %d pair messages to an unsupported version", n)
+	}
+}
+
 func TestSeqGapAndShotsResync(t *testing.T) {
 	m := newMock(t)
 	c, _ := startClient(t, m, nil)
