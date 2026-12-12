@@ -74,6 +74,9 @@ type Client struct {
 	onEvent  []func(Event)
 	onChange []func()
 	snapshot json.RawMessage
+	// resyncQueued: a state.get is already scheduled, so further events in the burst don't add one.
+	resyncQueued bool
+	snapshotAt   time.Time // when the last snapshot arrived
 }
 
 // New makes a Client. Nothing connects until Run.
@@ -332,13 +335,22 @@ func (c *Client) onMessageEvent(m envelope) {
 	}
 	if name == "state.snapshot" {
 		c.snapshot = append(json.RawMessage(nil), m.Data...)
+		c.snapshotAt = time.Now()
 	}
 	resync := c.st.apply(name, m.Data)
+	if (gap || resync) && !c.resyncQueued {
+		// One shot raises shot.completed, phase.changed, turn.changed and shot.initialized within
+		// milliseconds; wait a moment so the whole burst costs a single snapshot.
+		c.resyncQueued = true
+		time.AfterFunc(resyncDelay, func() {
+			c.mu.Lock()
+			c.resyncQueued = false
+			c.mu.Unlock()
+			c.RequestSnapshot()
+		})
+	}
 	evs := append([]func(Event){}, c.onEvent...)
 	c.mu.Unlock()
-	if gap || resync {
-		go c.RequestSnapshot()
-	}
 	ev := Event{Name: name, Time: m.Time, RequestID: m.RequestID, Data: m.Data}
 	if m.Seq != nil {
 		ev.Seq = *m.Seq
@@ -422,17 +434,24 @@ func (c *Client) RequestSnapshot() error {
 	return c.send(map[string]any{"type": "state.get", "id": id})
 }
 
+// resyncDelay is how long a resync waits for the rest of an event burst.
+const resyncDelay = 100 * time.Millisecond
+
 func (c *Client) refreshLoop(conn *websocket.Conn) {
 	t := time.NewTicker(c.cfg.RefreshInterval)
 	defer t.Stop()
 	for range t.C {
 		c.mu.Lock()
 		same := c.conn == conn
+		// The poll is only a safety net: skip it when a snapshot arrived recently anyway.
+		fresh := time.Since(c.snapshotAt) < c.cfg.RefreshInterval/2
 		c.mu.Unlock()
 		if !same {
 			return
 		}
-		c.RequestSnapshot()
+		if !fresh {
+			c.RequestSnapshot()
+		}
 	}
 }
 
