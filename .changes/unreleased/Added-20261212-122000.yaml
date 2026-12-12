@@ -1,0 +1,3 @@
+kind: Added
+body: 'API 1.1 events: session.mode_changed updates the session mode and drill at once (Mode() no longer waits for the next snapshot), launch_monitor.connected/disconnected keep State.LaunchMonitor current, and Hello/Status carry the minor version (Status.MinorVersion) (#5, #6, #7)'
+time: 2026-12-12T12:20:00.0000000-06:00

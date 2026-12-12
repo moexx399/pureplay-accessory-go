@@ -36,6 +36,9 @@ type Status struct {
 	Scopes           []string // "read", and "control" when the player allowed it
 	GameVersion      string
 	ServerInstanceID string
+	// MinorVersion is the API minor version from hello (1 = API 1.1 additions available; 0 on
+	// older builds), known before the first snapshot.
+	MinorVersion int
 }
 
 // Config sets up a Client. Only ClientName is required.
@@ -257,7 +260,7 @@ func (c *Client) session(ctx context.Context) (time.Duration, bool) {
 			if c.status.ServerInstanceID != "" && c.status.ServerInstanceID != h.ServerInstanceID {
 				c.st = newTracker() // Pureplay restarted: drop cached state
 			}
-			c.status.ServerInstanceID, c.status.GameVersion = h.ServerInstanceID, h.GameVersion
+			c.status.ServerInstanceID, c.status.GameVersion, c.status.MinorVersion = h.ServerInstanceID, h.GameVersion, h.MinorVersion
 			c.setStatus(StatePairing, "Pairing")
 			c.mu.Unlock()
 			t, _ := c.cfg.Tokens.Load()

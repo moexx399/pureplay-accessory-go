@@ -360,7 +360,25 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 		if json.Unmarshal(raw, &d) == nil && d.Settings != nil {
 			t.cond = d.Settings.Conditions
 		}
-	case "launch_monitor.ready_changed", "launch_monitor.armed", "launch_monitor.disarmed":
+	case "session.mode_changed":
+		// API 1.1: the session mode or drill changed (e.g. menu to driving range, which raises no
+		// match or hole events). Apply it now so Mode() is right before the snapshot arrives.
+		var d struct {
+			MatchID *string         `json:"matchId"`
+			Mode    *string         `json:"mode"`
+			Drill   json.RawMessage `json:"drill"`
+		}
+		if json.Unmarshal(raw, &d) == nil {
+			if t.session == nil {
+				t.session = &Session{}
+			}
+			s := *t.session // copy: State copies made earlier share nothing with the new value
+			s.MatchID, s.Mode, s.Drill = d.MatchID, str(d.Mode), d.Drill
+			t.session = &s
+		}
+		return true
+	case "launch_monitor.connected", "launch_monitor.disconnected",
+		"launch_monitor.ready_changed", "launch_monitor.armed", "launch_monitor.disarmed":
 		var d LaunchMonitor
 		if json.Unmarshal(raw, &d) == nil {
 			t.lm = &d

@@ -216,6 +216,49 @@ func TestLaunchMonitorAndInFlight(t *testing.T) {
 	}
 }
 
+func TestSessionModeChanged(t *testing.T) {
+	tr := newTracker()
+	// in the menu: no match, nothing waiting
+	tr.apply("state.snapshot", json.RawMessage(`{"session":{"apiMinorVersion":1,"mode":null,"matchActive":false}}`))
+	before := tr.copy()
+	if before.IsPractice() {
+		t.Fatal("menu is not practice")
+	}
+	if !tr.apply("session.mode_changed", json.RawMessage(`{"matchId":"m1","mode":"DrivingRange","drill":null}`)) {
+		t.Error("session.mode_changed should ask for a snapshot")
+	}
+	s := tr.copy()
+	if !s.IsPractice() || s.Session.Mode != "DrivingRange" || str(s.Session.MatchID) != "m1" {
+		t.Errorf("after mode change: %+v", s.Session)
+	}
+	if before.Session.Mode != "" {
+		t.Error("an earlier State copy changed")
+	}
+	tr.apply("session.mode_changed", json.RawMessage(`{"matchId":"m1","mode":"Training","drill":"Ladder"}`))
+	if s := tr.copy(); !s.IsPractice() || string(s.Session.Drill) != `"Ladder"` {
+		t.Errorf("drill: %+v", s.Session)
+	}
+	// with no session seen yet it still lands
+	tr2 := newTracker()
+	tr2.apply("session.mode_changed", json.RawMessage(`{"mode":"DrivingRange"}`))
+	if !tr2.copy().IsPractice() {
+		t.Error("mode change before any snapshot")
+	}
+}
+
+func TestLaunchMonitorDisconnect(t *testing.T) {
+	tr := newTracker()
+	tr.apply("state.snapshot", json.RawMessage(`{"launchMonitor":{"name":"Square Omni","connected":true,"ballDetection":true,"ballDetected":true,"armed":true}}`))
+	tr.apply("launch_monitor.disconnected", json.RawMessage(`{"name":"Square Omni","connection":"Disconnected","connected":false,"ballDetection":true,"ballDetected":null,"armed":false}`))
+	if lm := tr.copy().LaunchMonitor; lm.Connected || lm.BallReady() {
+		t.Errorf("after disconnect: %+v", lm)
+	}
+	tr.apply("launch_monitor.connected", json.RawMessage(`{"name":"Square Omni","connected":true}`))
+	if !tr.copy().LaunchMonitor.Connected {
+		t.Error("after connect")
+	}
+}
+
 func TestLieEffectAndWind(t *testing.T) {
 	tr := newTracker()
 	tr.apply("state.snapshot", json.RawMessage(`{"settings":{"format":"StrokePlay","conditions":{"wind":"LightBreeze","windSpeedMs":2.579,"windTowardDeg":0}},
