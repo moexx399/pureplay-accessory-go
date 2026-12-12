@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -76,10 +77,20 @@ type Client struct {
 	snapshot json.RawMessage
 }
 
-// New makes a Client. Nothing connects until Run.
+// maxClientName is the longest client name Pureplay accepts in pair.
+const maxClientName = 64
+
+// New makes a Client. Nothing connects until Run. A ClientName over 64 characters is cut to 64.
 func New(cfg Config) *Client {
 	if cfg.URL == "" {
 		cfg.URL = DefaultURL
+	}
+	if utf8.RuneCountInString(cfg.ClientName) > maxClientName {
+		// Pureplay refuses a longer name with bad_request and the client would wait in pairing forever.
+		cfg.ClientName = string([]rune(cfg.ClientName)[:maxClientName])
+		if cfg.Logf != nil {
+			cfg.Logf("pureplay: ClientName is longer than %d characters; using %q", maxClientName, cfg.ClientName)
+		}
 	}
 	if cfg.ClientVersion == "" {
 		cfg.ClientVersion = "1.0"

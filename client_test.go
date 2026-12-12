@@ -2,10 +2,15 @@ package accessory
 
 import (
 	"context"
+	"errors"
 	"math"
+	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func startClient(t *testing.T, m *mockPureplay, tokens TokenStore) (*Client, context.CancelFunc) {
@@ -146,6 +151,59 @@ func TestReadOnlyRefusesCommands(t *testing.T) {
 	}
 	if _, err := c.ClubNext(context.Background()); !IsCommandError(err, "forbidden_scope") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRateLimitedCarriesRetryAfter(t *testing.T) {
+	m := newMock(t)
+	c, _ := startClient(t, m, nil)
+	_, err := c.Command(context.Background(), "test.rate_limited", nil)
+	var ce *CommandError
+	if !errors.As(err, &ce) || ce.Code != "rate_limited" || ce.RetryAfter != 50*time.Millisecond {
+		t.Fatalf("got %#v", err)
+	}
+}
+
+func TestLongClientNameIsCut(t *testing.T) {
+	m := newMock(t)
+	name := strings.Repeat("é", 70)
+	c := New(Config{URL: m.url(), ClientName: name, RefreshInterval: -1})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, "pair sent", func() bool { return len(m.sent("pair")) > 0 })
+	sent := m.sent("pair")[0]["data"].(map[string]any)["client"].(string)
+	if sent != strings.Repeat("é", 64) {
+		t.Fatalf("pair client name has %d characters, want 64", utf8.RuneCountInString(sent))
+	}
+}
+
+func TestFileTokenStoreSave(t *testing.T) {
+	dir := t.TempDir()
+	f := FileTokenStore(filepath.Join(dir, "nested", "token.json"))
+	if err := f.Save(Token{Token: "A", ClientID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Save(Token{Token: "B", ClientID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := f.Load(); err != nil || tok.Token != "B" {
+		t.Fatalf("load: %+v %v", tok, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "nested", "*.tmp")); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(string(f)); fi.Mode().Perm() != 0o600 {
+			t.Errorf("mode %v, want 0600", fi.Mode().Perm())
+		}
+	}
+	// a directory that can't be created is reported, not ignored
+	blocker := filepath.Join(dir, "file")
+	os.WriteFile(blocker, nil, 0o600)
+	if err := FileTokenStore(filepath.Join(blocker, "token.json")).Save(Token{Token: "C"}); err == nil {
+		t.Error("Save under a file succeeded")
 	}
 }
 

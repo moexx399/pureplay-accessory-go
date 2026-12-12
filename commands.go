@@ -25,6 +25,8 @@ type CommandError struct {
 	Code     string // not_ready, not_allowed, forbidden_scope, bad_request, unknown_command, rate_limited, offline, timeout...
 	Message  string
 	Blockers []string // for not_ready
+	// RetryAfter is how long Pureplay asks you to wait before sending again (rate_limited), else 0.
+	RetryAfter time.Duration
 }
 
 func (e *CommandError) Error() string {
@@ -74,6 +76,7 @@ func (c *Client) Command(ctx context.Context, name string, data map[string]any) 
 			e := &CommandError{Code: "error", Message: "refused"}
 			if m.Error != nil {
 				e.Code, e.Message, e.Blockers = m.Error.Code, m.Error.Message, m.Error.Blockers
+				e.RetryAfter = time.Duration(m.Error.RetryAfterMs * float64(time.Millisecond))
 			}
 			return CommandResult{}, e
 		}

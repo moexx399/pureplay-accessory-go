@@ -39,12 +39,33 @@ func (f FileTokenStore) Load() (Token, error) {
 	return t, json.Unmarshal(b, &t)
 }
 
+// Save writes the token to a temporary file next to the target and renames it into place, so a
+// crash mid-write can't leave a truncated token (which would make the player approve the app again).
 func (f FileTokenStore) Save(t Token) error {
-	if dir := filepath.Dir(string(f)); dir != "" {
-		os.MkdirAll(dir, 0o700)
+	dir := filepath.Dir(string(f))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
-	b, _ := json.MarshalIndent(t, "", "  ")
-	return os.WriteFile(string(f), b, 0o600)
+	b, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(string(f))+".*.tmp") // created 0600
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(b)
+	cerr := tmp.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), string(f))
+	}
+	if werr != nil {
+		os.Remove(tmp.Name())
+	}
+	return werr
 }
 
 func (f FileTokenStore) Clear() error {

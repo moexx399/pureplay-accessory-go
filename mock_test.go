@@ -131,6 +131,10 @@ func (m *mockPureplay) handle(msg map[string]any) {
 
 // command applies a command to the mock's single player and answers like Pureplay.
 func (m *mockPureplay) command(id, name string, data map[string]any) {
+	if name == "test.rate_limited" {
+		m.write(map[string]any{"type": "response", "id": id, "ok": false, "error": map[string]any{"code": "rate_limited", "message": "Slow down.", "retryAfterMs": 50}})
+		return
+	}
 	m.mu.Lock()
 	p := &m.snap.Players[0]
 	idx := 0
