@@ -57,7 +57,10 @@ const (
 	ModeCourse Mode = "course" // a round on a course
 )
 
-// State is a copy of what the client knows, safe to keep and read.
+// State is a copy of what the client knows, safe to keep and read from any goroutine. Pointer
+// fields (Player.Ball and Aim, Hole.Pin, and the values inside LieEffect, Conditions and LastShot)
+// still point at the values the client holds. The client never changes those in place, so reading
+// them is safe, but don't write through them: copy the value first if you need to change it.
 type State struct {
 	Session        *Session
 	Course         *Course
