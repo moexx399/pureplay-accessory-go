@@ -216,6 +216,57 @@ func TestLaunchMonitorAndInFlight(t *testing.T) {
 	}
 }
 
+func TestShotData11(t *testing.T) {
+	tr := newTracker()
+	tr.apply("shot.launched", json.RawMessage(`{"shotId":"s1","playerId":0,"ballSpeedMs":61.2,
+		"measured":{"ballSpeedMs":64.1,"launchAngleDeg":17.9,"directionDeg":-1.5,"totalSpinRpm":6100,"spinAxisDeg":-2.6,"backSpinRpm":6094,"sideSpinRpm":-277},
+		"club":null,
+		"projected":{"carryM":151.3,"apexM":27.0,"offlineM":-3.8,"curveM":0.2,"descentAngleDeg":46.1}}`))
+	tr.apply("shot.completed", json.RawMessage(`{"shotId":"s1","playerId":0,"carryM":138.4,"offlineM":2.1,"descentAngleDeg":44,
+		"club":{"headSpeedMs":38.2,"smashFactor":1.41,"attackAngleDeg":-3.1,"pathDeg":1.2,"faceAngleDeg":-0.4,"dynamicLoftDeg":21.5,"impactPointXMm":6.5,"impactPointYMm":-3.0}}`))
+	ls := tr.copy().LastShot
+	if ls == nil || *ls.BallSpeedMs != 61.2 || ls.Launched == nil || *ls.Launched.Projected.CarryM != 151.3 {
+		t.Fatalf("launch data: %+v", ls)
+	}
+	if ls.Measured == nil || *ls.Measured.BallSpeedMs != 64.1 {
+		t.Errorf("measured should come from the launch: %+v", ls.Measured)
+	}
+	if !ls.Club.Measured() || *ls.Club.SmashFactor != 1.41 || *ls.OfflineM != 2.1 || *ls.DescentAngleDeg != 44 {
+		t.Errorf("completed club data: %+v", ls)
+	}
+	if x, y, ok := ls.Club.ImpactPoint(); !ok || x != 6.5 || y != -3 {
+		t.Errorf("impact point %v %v %v", x, y, ok)
+	}
+	// zeros mean "not measured"; the launch's real club data wins over a zeroed completed one
+	tr.apply("shot.launched", json.RawMessage(`{"shotId":"s2","club":{"headSpeedMs":40,"pathDeg":0,"impactPointXMm":0,"impactPointYMm":0}}`))
+	tr.apply("shot.completed", json.RawMessage(`{"shotId":"s2","club":{"headSpeedMs":0,"smashFactor":0,"pathDeg":0,"faceAngleDeg":0}}`))
+	ls = tr.copy().LastShot
+	if !ls.Club.Measured() || *ls.Club.HeadSpeedMs != 40 {
+		t.Errorf("club from launch: %+v", ls.Club)
+	}
+	if _, _, ok := ls.Club.ImpactPoint(); ok {
+		t.Error("0,0 impact point is not measured")
+	}
+	var none *ShotClub
+	if none.Measured() {
+		t.Error("nil club")
+	}
+	var imp ShotImpact
+	json.Unmarshal([]byte(`{"shotId":"s1","playerId":0,"kind":"water","surface":"Water","bounced":true}`), &imp)
+	if imp.Kind != "water" || !imp.Bounced || str(imp.Surface) != "Water" {
+		t.Errorf("impact %+v", imp)
+	}
+}
+
+func TestUndecodableShotIsNotCounted(t *testing.T) {
+	tr := newTracker()
+	tr.apply("shot.completed", json.RawMessage(`{"shotId":"a","carryM":100}`))
+	tr.apply("shot.completed", json.RawMessage(`{"shotId":7`))
+	if s := tr.copy(); s.ShotsCompleted != 1 || s.LastShot.ShotID != "a" {
+		t.Errorf("shots %d, last %+v", s.ShotsCompleted, s.LastShot)
+	}
+}
+
 func TestLieEffectAndWind(t *testing.T) {
 	tr := newTracker()
 	tr.apply("state.snapshot", json.RawMessage(`{"settings":{"format":"StrokePlay","conditions":{"wind":"LightBreeze","windSpeedMs":2.579,"windTowardDeg":0}},
