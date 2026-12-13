@@ -1,3 +1,0 @@
-kind: Added
-body: 'Every event and snapshot section in the API 1.1 spec is typed: payloads for match, hole, turn, phase, player, shot (initialized, cancelled, replayed), replay, ruling, score and wagers events; the snapshot''s scorecard, wagers, shot, ruling and full settings (putting, teams, rule blocks); the course table (Course.RoundPar, Course.Holes with per-tee yardages); player tee and colour; PlayerHole gimme/conceded; ShotLaunched PowerPct/SpinPct; ShotCompleted ConcededStrokes; LieChanged NormalWorld/SlopeFrame; Session.DrillName; Event* name constants; and DecodeEvent[T] (#31, #32)'
-time: 2026-12-13T09:00:00.000000-06:00

@@ -1,3 +1,0 @@
-kind: Added
-body: 'State follows the rest of the API: Settings (match.settings_changed), Scorecard, Wagers (wagers.updated), Ruling (ruling.required / resolved), Shot (initialized, launched, completed, cancelled), ActiveLie (normal and slopes), Replay (replay.started / ended), Session.Paused (match.paused / resumed); score.updated keeps totals and the hole score current between snapshots; Player gains ProfileID, Handedness, TeamIndex, Handicap, TotalStrokes, ToPar, Finished, Tee, Color and ColorName (player.joined and player.changed apply them at once); State.ScorecardFor. Events with one field of an unexpected type are applied instead of dropped (#33)'
-time: 2026-12-13T09:10:00.000000-06:00
