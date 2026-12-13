@@ -43,9 +43,14 @@ func (p Player) ClubName() string {
 }
 
 // LastShot is the most recent completed shot, with the launch ball speed when it was seen.
+// Measured and Club come from shot.completed, else from shot.launched (club data often arrives
+// only with the completed shot, and is nil on the launch).
 type LastShot struct {
 	ShotCompleted
 	BallSpeedMs *float64
+	// Launched is the shot.launched for this shot (what the ball flew with, plus Projected), or
+	// nil when it wasn't seen.
+	Launched *ShotLaunched
 }
 
 // Mode is what the player is doing.
@@ -248,7 +253,7 @@ type tracker struct {
 	ready    *Readiness
 	lie      string
 	players  map[int]*Player
-	launches map[string]float64
+	launches map[string]ShotLaunched
 	last     *LastShot
 	shots    int
 	lm       *LaunchMonitor
@@ -258,7 +263,7 @@ type tracker struct {
 }
 
 func newTracker() tracker {
-	return tracker{players: map[int]*Player{}, launches: map[string]float64{}}
+	return tracker{players: map[int]*Player{}, launches: map[string]ShotLaunched{}}
 }
 
 func (t *tracker) player(id int) *Player {
@@ -363,7 +368,25 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 		if json.Unmarshal(raw, &d) == nil && d.Settings != nil {
 			t.cond = d.Settings.Conditions
 		}
-	case "launch_monitor.ready_changed", "launch_monitor.armed", "launch_monitor.disarmed":
+	case "session.mode_changed":
+		// API 1.1: the session mode or drill changed (e.g. menu to driving range, which raises no
+		// match or hole events). Apply it now so Mode() is right before the snapshot arrives.
+		var d struct {
+			MatchID *string         `json:"matchId"`
+			Mode    *string         `json:"mode"`
+			Drill   json.RawMessage `json:"drill"`
+		}
+		if json.Unmarshal(raw, &d) == nil {
+			if t.session == nil {
+				t.session = &Session{}
+			}
+			s := *t.session // copy: State copies made earlier share nothing with the new value
+			s.MatchID, s.Mode, s.Drill = d.MatchID, str(d.Mode), d.Drill
+			t.session = &s
+		}
+		return true
+	case "launch_monitor.connected", "launch_monitor.disconnected",
+		"launch_monitor.ready_changed", "launch_monitor.armed", "launch_monitor.disarmed":
 		var d LaunchMonitor
 		if json.Unmarshal(raw, &d) == nil {
 			t.lm = &d
@@ -374,23 +397,30 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 	case "shot.launched":
 		t.flying = true
 		var d ShotLaunched
-		if json.Unmarshal(raw, &d) == nil && d.BallSpeedMs != nil {
+		if json.Unmarshal(raw, &d) == nil {
 			if len(t.launches) > 50 {
-				t.launches = map[string]float64{}
+				t.launches = map[string]ShotLaunched{}
 			}
-			t.launches[d.ShotID] = *d.BallSpeedMs
+			t.launches[d.ShotID] = d
 		}
 	case "shot.completed":
 		t.flying = false
 		var d ShotCompleted
 		if json.Unmarshal(raw, &d) == nil {
 			ls := &LastShot{ShotCompleted: d}
-			if v, ok := t.launches[d.ShotID]; ok {
-				ls.BallSpeedMs = &v
+			if l, ok := t.launches[d.ShotID]; ok {
+				ls.Launched, ls.BallSpeedMs = &l, l.BallSpeedMs
+				if ls.Measured == nil {
+					ls.Measured = l.Measured
+				}
+				if !ls.Club.Measured() && l.Club.Measured() {
+					ls.Club = l.Club
+				}
+				delete(t.launches, d.ShotID)
 			}
 			t.last = ls
+			t.shots++ // only shots that decoded: apps watch this counter for a new LastShot
 		}
-		t.shots++
 		return true
 	case "context.invalidated", "turn.changed", "player.joined", "player.changed", "hole.started", "hole.completed",
 		"match.started", "match.ended", "match.paused", "match.resumed", "phase.changed":
