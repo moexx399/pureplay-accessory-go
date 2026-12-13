@@ -125,8 +125,8 @@ func (c *Client) AimSet(ctx context.Context, target Vec3) (CommandResult, error)
 	return c.Command(ctx, CmdAimSet, map[string]any{"target": target})
 }
 
-// AimNudge sends Pureplay's own aim.nudge. Beware: in Pureplay 2026-11 builds, when the aim marker is
-// hidden (aim nil) it rotates the world origin about the ball, so the aim jumps far away. Prefer AimRotate.
+// AimNudge sends Pureplay's own aim.nudge. Since protocol 1.1 it turns the line to the pin when no
+// aim marker is placed (2026-11 builds rotated the world origin instead).
 func (c *Client) AimNudge(ctx context.Context, deltaDeg float64) (CommandResult, error) {
 	return c.Command(ctx, CmdAimNudge, map[string]any{"deltaDeg": deltaDeg})
 }
@@ -149,9 +149,16 @@ func (c *Client) AimRotate(ctx context.Context, deltaDeg float64) (CommandResult
 	id, p, s := c.active()
 	base := aimBase(p, s)
 	if p == nil || p.Ball == nil || base == nil {
-		return CommandResult{}, &CommandError{Code: "not_ready", Message: "No ball position or aim/pin to turn from."}
+		// Since 2026-12-04 Pureplay sends positions (and allows aim.set) only to approved apps:
+		// fall back to its own aim.nudge, which turns the line to the pin when no marker is placed.
+		return c.AimNudge(ctx, deltaDeg)
 	}
-	return c.Command(ctx, CmdAimSet, map[string]any{"playerId": id, "target": RotateAim(*p.Ball, *base, deltaDeg)})
+	r, err := c.Command(ctx, CmdAimSet, map[string]any{"playerId": id, "target": RotateAim(*p.Ball, *base, deltaDeg)})
+	var ce *CommandError
+	if errors.As(err, &ce) && ce.Code == "forbidden_scope" {
+		return c.AimNudge(ctx, deltaDeg)
+	}
+	return r, err
 }
 
 // AimMove moves the aim point along the line from the ball to the aim (forward, metres; negative =
@@ -160,7 +167,7 @@ func (c *Client) AimMove(ctx context.Context, forwardM, rightM float64) (Command
 	id, p, s := c.active()
 	base := aimBase(p, s)
 	if p == nil || p.Ball == nil || base == nil {
-		return CommandResult{}, &CommandError{Code: "not_ready", Message: "No ball position or aim/pin to move from."}
+		return CommandResult{}, &CommandError{Code: "not_ready", Message: "Pureplay doesn't share ball and aim positions with this app (approved apps only), so the aim can't be moved."}
 	}
 	target, ok := MoveAim(*p.Ball, *base, forwardM, rightM)
 	if !ok {

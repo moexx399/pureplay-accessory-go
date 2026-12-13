@@ -56,10 +56,10 @@ type Wind struct {
 const MetresPerSecondToMph = 2.2369362920544
 
 // WorldBearing is the compass bearing (0 = north, 90 = east) of the line from one world position to
-// another, taking world +Y as north and +X as east. northOffsetDeg corrects that if a course's axes
-// turn out to differ: it is added to the result.
+// another. Pureplay's world has +X east and +Y south (checked against the game's wind arrow).
+// northOffsetDeg is added to the result, should a course turn out to differ.
 func WorldBearing(from, to Vec3, northOffsetDeg float64) float64 {
-	b := math.Atan2(to[0]-from[0], to[1]-from[1])*180/math.Pi + northOffsetDeg
+	b := math.Atan2(to[0]-from[0], from[1]-to[1])*180/math.Pi + northOffsetDeg
 	return math.Mod(math.Mod(b, 360)+360, 360)
 }
 

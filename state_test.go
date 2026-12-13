@@ -235,18 +235,18 @@ func TestLieEffectAndWind(t *testing.T) {
 		t.Fatal("cleared at the menu")
 	}
 
-	// wind toward north, shot played north: helping; played south: into you; played east: right to left
+	// world +Y is south. Wind toward north, shot played north (-Y): helping; south (+Y): into you; east (+X): right to left
 	c := &Conditions{WindSpeedMs: ptrF(10 / MetresPerSecondToMph), WindTowardDeg: ptrF(0)}
 	for _, tc := range []struct {
 		to  Vec3
 		dir float64
-	}{{Vec3{0, 100, 0}, 0}, {Vec3{0, -100, 0}, 180}, {Vec3{100, 0, 0}, 270}, {Vec3{-100, 0, 0}, 90}} {
+	}{{Vec3{0, -100, 0}, 0}, {Vec3{0, 100, 0}, 180}, {Vec3{100, 0, 0}, 270}, {Vec3{-100, 0, 0}, 90}} {
 		w := WindAlong(c, Vec3{}, tc.to, 0)
 		if math.Abs(w.Mph-10) > 1e-9 || math.Abs(w.DirDeg-tc.dir) > 1e-9 {
 			t.Errorf("to %v: %+v, want dir %v", tc.to, w, tc.dir)
 		}
 	}
-	if head, _ := WindAlong(c, Vec3{}, Vec3{0, -100, 0}, 0).Components(); math.Abs(head-10) > 1e-9 {
+	if head, _ := WindAlong(c, Vec3{}, Vec3{0, 100, 0}, 0).Components(); math.Abs(head-10) > 1e-9 {
 		t.Errorf("into you: head %v", head)
 	}
 	if WindAlong(nil, Vec3{}, Vec3{1, 1, 0}, 0) != nil {
@@ -255,3 +255,13 @@ func TestLieEffectAndWind(t *testing.T) {
 }
 
 func ptrF(v float64) *float64 { return &v }
+
+// Bent Tree hole 8 on 2026-12-03: wind toward 0° (north); Pureplay's arrow showed it blowing SSE
+// down the screen, i.e. about 160° from the target line.
+func TestWindMatchesGame(t *testing.T) {
+	c := &Conditions{WindSpeedMs: ptrF(2.579), WindTowardDeg: ptrF(0)}
+	w := WindAlong(c, Vec3{449.188, 24.208, 46.83}, Vec3{393.219, 177.706, 46.53}, 0)
+	if w.DirDeg < 150 || w.DirDeg > 170 {
+		t.Errorf("dir %v, want about 160 (SSE)", w.DirDeg)
+	}
+}
