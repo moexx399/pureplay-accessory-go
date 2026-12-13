@@ -21,6 +21,36 @@ type Player struct {
 	Hole            *PlayerHole
 	// PreviousClubID is the last non-putter club held, so a "putter toggle" can go back to it.
 	PreviousClubID string
+
+	ProfileID  string   // profile slot on the game PC ("local-3"); "" for players on another machine
+	Handedness string   // RH, LH or Unknown
+	TeamIndex  *int     // nil outside a team game
+	Handicap   *float64 //
+	// TotalStrokes is gross strokes over the holes this player has finished (the team's in Scramble,
+	// Shamble and Alternate Shot); ToPar is gross over those holes. score.updated keeps
+	// TotalStrokes current between snapshots.
+	TotalStrokes int
+	ToPar        int
+	Finished     bool
+	Tee          string // API 1.1: a key into CourseHole.Yardages
+	Color        string // API 1.1: "#RRGGBB", the colour the game shows this player (their team's) in
+	ColorName    string // API 1.1: the game's word for Color, in the game's language
+}
+
+// setFrom copies a complete player object (snapshot, player.joined).
+func (p *Player) setFrom(sp SnapshotPlayer) {
+	p.Bag, p.Ball, p.Aim = sp.Bag, sp.Ball, sp.Aim
+	p.Lie, p.DistanceToHoleM, p.Hole = str(sp.Lie), sp.DistanceToHoleM, sp.Hole
+	p.TotalStrokes, p.ToPar = sp.TotalStrokes, sp.ToPar
+	p.setIdentity(sp)
+}
+
+// setIdentity copies who the player is: what player.changed reports. (Its scores, ball, aim and
+// club have their own events, so player.changed leaves them alone.)
+func (p *Player) setIdentity(sp SnapshotPlayer) {
+	p.Name, p.IsLocal, p.Finished = sp.Name, sp.IsLocal, sp.Finished
+	p.ProfileID, p.Handedness, p.TeamIndex, p.Handicap = str(sp.ProfileID), sp.Handedness, sp.TeamIndex, sp.Handicap
+	p.Tee, p.Color, p.ColorName = str(sp.Tee), str(sp.Color), str(sp.ColorName)
 }
 
 // ClubName is the held club's name from the bag ("Modern 7-Iron"). Pureplay sometimes reports the
@@ -63,8 +93,8 @@ const (
 )
 
 // State is a copy of what the client knows, safe to keep and read from any goroutine. Pointer
-// fields (Player.Ball and Aim, Hole.Pin, and the values inside LieEffect, Conditions and LastShot)
-// still point at the values the client holds. The client never changes those in place, so reading
+// fields (Player.Ball and Aim, Hole.Pin, and the values inside LieEffect, Conditions, Settings,
+// Wagers, Scorecard, Ruling, Lie, Replay and LastShot) still point at the values the client holds. The client never changes those in place, so reading
 // them is safe, but don't write through them: copy the value first if you need to change it.
 type State struct {
 	Session        *Session
@@ -83,8 +113,38 @@ type State struct {
 	InFlight bool
 	// LieEffect is the current lie's power/spin range and elevations (API 1.1), nil before one is seen.
 	LieEffect *LieEffect
-	// Conditions is the round's weather, wind included (API 1.1), nil outside a round.
+	// Conditions is the round's weather, wind included (API 1.1), nil outside a round. The same
+	// value as Settings.Conditions.
 	Conditions *Conditions
+
+	// Settings is the round as configured (API 1.1), nil until a round is set up; kept current by
+	// match.settings_changed.
+	Settings *Settings
+	// Scorecard is every player's finished holes (API 1.1), from the latest snapshot. Pureplay
+	// re-sends it after each hole and shot, so it is never more than a shot behind.
+	Scorecard []PlayerScorecard
+	// Wagers is the side contests (API 1.1), kept current by wagers.updated; nil until a round is set up.
+	Wagers *Wagers
+	// Ruling is the decision Pureplay is waiting on, nil when there is none. Set by ruling.required,
+	// cleared by its ruling.resolved.
+	Ruling *Ruling
+	// Shot is the shot set up or in flight, nil between shots. State is AwaitingLaunch or Resolving.
+	Shot *ShotState
+	// ActiveLie is the active player's full lie (surface, normal, slopes, effect), nil while there is
+	// none. See Lie for the slope conventions; LieSurface and LieEffect are kept as before.
+	ActiveLie *Lie
+	// Replay is the replay on screen (API 1.1 replay.started), nil when the live view is showing.
+	Replay *Replay
+}
+
+// ScorecardFor is one player's finished holes, or nil.
+func (s State) ScorecardFor(playerID int) []ScorecardHole {
+	for _, c := range s.Scorecard {
+		if c.PlayerID == playerID {
+			return c.Holes
+		}
+	}
+	return nil
 }
 
 // State returns a copy of the current state.
@@ -260,6 +320,31 @@ type tracker struct {
 	flying   bool
 	effect   *LieEffect
 	cond     *Conditions
+	settings *Settings
+	card     []PlayerScorecard
+	wagers   *Wagers
+	ruling   *Ruling
+	shot     *ShotState
+	fullLie  *Lie
+	replay   *Replay
+}
+
+// setSettings keeps the settings and the conditions (State.Conditions predates Settings) in step.
+func (t *tracker) setSettings(s *Settings) {
+	t.settings, t.cond = s, nil
+	if s != nil {
+		t.cond = s.Conditions
+	}
+}
+
+// withSession applies f to a copy of the session, so State copies made earlier never change.
+func (t *tracker) withSession(f func(*Session)) {
+	s := Session{}
+	if t.session != nil {
+		s = *t.session
+	}
+	f(&s)
+	t.session = &s
 }
 
 func newTracker() tracker {
@@ -302,22 +387,18 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 		if s.LaunchMonitor != nil {
 			t.lm = s.LaunchMonitor
 		}
-		t.lie, t.effect = "", nil
+		t.lie, t.effect, t.fullLie = "", nil, s.Lie
 		if s.Lie != nil {
 			t.lie = str(s.Lie.Surface)
 			e := s.Lie.LieEffect
 			t.effect = &e
 		}
-		t.cond = nil
-		if s.Settings != nil {
-			t.cond = s.Settings.Conditions
-		}
+		t.setSettings(s.Settings)
+		t.card, t.wagers, t.ruling, t.shot = s.Scorecard, s.Wagers, s.Ruling, s.Shot
 		seen := map[int]bool{}
 		for _, sp := range s.Players {
 			seen[sp.PlayerID] = true
-			p := t.player(sp.PlayerID)
-			p.Name, p.IsLocal, p.Bag, p.Ball, p.Aim = sp.Name, sp.IsLocal, sp.Bag, sp.Ball, sp.Aim
-			p.Lie, p.DistanceToHoleM, p.Hole = str(sp.Lie), sp.DistanceToHoleM, sp.Hole
+			t.player(sp.PlayerID).setFrom(sp)
 			t.noteClub(sp.PlayerID, str(sp.Club), str(sp.ClubID))
 		}
 		for id := range t.players {
@@ -327,46 +408,46 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 		}
 	case "shot.ready_changed":
 		var r Readiness
-		if json.Unmarshal(raw, &r) == nil {
+		if decode(raw, &r) {
 			t.ready = &r
 		}
 	case "player.club_changed":
 		var d ClubChanged
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
 			t.noteClub(d.PlayerID, str(d.Current), str(d.CurrentClubID))
 		}
 	case "player.aim_changed":
 		var d AimChanged
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
 			t.player(d.PlayerID).Aim = d.Current
 		}
 	case "player.bag_changed":
 		var d BagChanged
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
 			t.player(d.PlayerID).Bag = d.Bag
 		}
 	case "player.left":
 		var d struct {
 			PlayerID int `json:"playerId"`
 		}
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
 			delete(t.players, d.PlayerID)
 		}
 	case "lie.changed":
 		var d LieChanged
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
 			if d.Surface != nil {
 				t.lie = *d.Surface
 			}
 			e := d.LieEffect
 			t.effect = &e
+			t.fullLie = &Lie{Surface: d.Surface, NormalWorld: d.NormalWorld, SlopeUpDownDeg: d.SlopeUpDownDeg,
+				SlopeLeftRightDeg: d.SlopeLeftRightDeg, SlopeFrame: d.SlopeFrame, LieEffect: e}
 		}
 	case "match.settings_changed":
-		var d struct {
-			Settings *Settings `json:"settings"`
-		}
-		if json.Unmarshal(raw, &d) == nil && d.Settings != nil {
-			t.cond = d.Settings.Conditions
+		var d SettingsChanged
+		if decode(raw, &d) && d.Settings != nil {
+			t.setSettings(d.Settings)
 		}
 	case "session.mode_changed":
 		// API 1.1: the session mode or drill changed (e.g. menu to driving range, which raises no
@@ -376,28 +457,40 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 			Mode    *string         `json:"mode"`
 			Drill   json.RawMessage `json:"drill"`
 		}
-		if json.Unmarshal(raw, &d) == nil {
-			if t.session == nil {
-				t.session = &Session{}
-			}
-			s := *t.session // copy: State copies made earlier share nothing with the new value
-			s.MatchID, s.Mode, s.Drill = d.MatchID, str(d.Mode), d.Drill
-			t.session = &s
+		if decode(raw, &d) {
+			t.withSession(func(s *Session) { s.MatchID, s.Mode, s.Drill = d.MatchID, str(d.Mode), d.Drill })
 		}
 		return true
 	case "launch_monitor.connected", "launch_monitor.disconnected",
 		"launch_monitor.ready_changed", "launch_monitor.armed", "launch_monitor.disarmed":
 		var d LaunchMonitor
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
 			t.lm = &d
 		}
-	case "shot.initialized", "shot.cancelled":
+	case "shot.initialized":
 		t.flying = false
+		var d ShotInitialized
+		if decode(raw, &d) {
+			t.shot = &ShotState{ShotID: d.ShotID, PlayerID: d.PlayerID, HoleNumber: d.HoleNumber,
+				StrokeNumber: d.StrokeNumber, State: "AwaitingLaunch"}
+		}
 		return true // a new shot setup refreshes the snapshot (see below)
+	case "shot.cancelled":
+		t.flying = false
+		var d ShotCancelled
+		if decode(raw, &d) {
+			t.endShot(d.ShotID)
+		}
+		return true
 	case "shot.launched":
 		t.flying = true
 		var d ShotLaunched
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
+			if t.shot != nil && t.shot.ShotID == d.ShotID {
+				v := *t.shot
+				v.State = "Resolving"
+				t.shot = &v
+			}
 			if len(t.launches) > 50 {
 				t.launches = map[string]ShotLaunched{}
 			}
@@ -406,7 +499,8 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 	case "shot.completed":
 		t.flying = false
 		var d ShotCompleted
-		if json.Unmarshal(raw, &d) == nil {
+		if decode(raw, &d) {
+			t.endShot(d.ShotID)
 			ls := &LastShot{ShotCompleted: d}
 			if l, ok := t.launches[d.ShotID]; ok {
 				ls.Launched, ls.BallSpeedMs = &l, l.BallSpeedMs
@@ -422,8 +516,69 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 			t.shots++ // only shots that decoded: apps watch this counter for a new LastShot
 		}
 		return true
-	case "context.invalidated", "turn.changed", "player.joined", "player.changed", "hole.started", "hole.completed",
-		"match.started", "match.ended", "match.paused", "match.resumed", "phase.changed":
+	case "player.joined":
+		var sp SnapshotPlayer
+		if decode(raw, &sp) {
+			t.player(sp.PlayerID).setFrom(sp)
+			t.noteClub(sp.PlayerID, str(sp.Club), str(sp.ClubID))
+		}
+		return true
+	case "player.changed":
+		var d PlayerChanged
+		if decode(raw, &d) {
+			t.player(d.PlayerID).setIdentity(d.Current)
+		}
+		return true
+	case "ruling.required":
+		var r Ruling
+		if decode(raw, &r) {
+			t.ruling = &r
+		}
+		return true // the snapshot's ruling and readiness are Pureplay's word on which one is shown
+	case "ruling.resolved":
+		var d RulingResolved
+		if decode(raw, &d) && t.ruling != nil && t.ruling.RulingID == d.RulingID {
+			t.ruling = nil
+		}
+		return true
+	case "score.updated":
+		var d ScoreUpdated
+		if decode(raw, &d) {
+			p := t.player(d.PlayerID)
+			p.TotalStrokes = d.TotalStrokes
+			h := PlayerHole{}
+			if p.Hole != nil {
+				h = *p.Hole // copy: earlier State copies keep their value
+			}
+			h.Strokes, h.HoledOut, h.Conceded = d.HoleStrokes, d.HoledOut, d.Conceded
+			if d.Putts != nil {
+				h.Putts = *d.Putts
+			}
+			if d.Gimme != nil {
+				h.Gimme = *d.Gimme
+			}
+			p.Hole = &h
+		}
+	case "wagers.updated":
+		var d WagersUpdated
+		if decode(raw, &d) {
+			t.wagers = d.Wagers
+		}
+	case "replay.started":
+		var d Replay
+		if decode(raw, &d) {
+			t.replay = &d
+		}
+	case "replay.ended":
+		t.replay = nil
+	case "match.paused", "match.resumed":
+		paused := name == "match.paused"
+		t.withSession(func(s *Session) { s.Paused = paused })
+		return true
+	case "context.invalidated":
+		t.replay, t.shot, t.ruling, t.flying = nil, nil, nil, false
+		return true
+	case "turn.changed", "hole.started", "hole.completed", "match.started", "match.ended", "phase.changed":
 		// Entering the driving range from the menu sends none of the course events, so phase changes
 		// and new shot setups also refresh the snapshot.
 		return true
@@ -431,8 +586,17 @@ func (t *tracker) apply(name string, raw json.RawMessage) bool {
 	return false
 }
 
+// endShot clears the current shot when it is the one that ended.
+func (t *tracker) endShot(id string) {
+	if t.shot != nil && t.shot.ShotID == id {
+		t.shot = nil
+	}
+}
+
 func (t *tracker) copy() State {
-	s := State{LieSurface: t.lie, Players: map[int]Player{}, ShotsCompleted: t.shots, InFlight: t.flying}
+	s := State{LieSurface: t.lie, Players: map[int]Player{}, ShotsCompleted: t.shots, InFlight: t.flying,
+		Settings: t.settings, Wagers: t.wagers, Ruling: t.ruling, Shot: t.shot, ActiveLie: t.fullLie, Replay: t.replay,
+		Scorecard: append([]PlayerScorecard(nil), t.card...)}
 	if t.lm != nil {
 		v := *t.lm
 		s.LaunchMonitor = &v
