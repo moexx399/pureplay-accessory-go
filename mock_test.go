@@ -29,10 +29,11 @@ type mockPureplay struct {
 	binaryIgnored int
 	pairs         int
 	prompts       int
+	version       int // protocol version sent in hello
 }
 
 func newMock(t *testing.T) *mockPureplay {
-	m := &mockPureplay{t: t, newToken: "PPA-TEST-1", scopes: []string{"read", "control"}}
+	m := &mockPureplay{t: t, newToken: "PPA-TEST-1", scopes: []string{"read", "control"}, version: 1}
 	m.snap = testSnapshot()
 	up := websocket.Upgrader{Subprotocols: []string{"binary"}}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +43,7 @@ func newMock(t *testing.T) *mockPureplay {
 		}
 		m.mu.Lock()
 		m.conn, m.seq = c, 0
+		version := m.version
 		m.mu.Unlock()
 		m.write(map[string]any{"type": "hello", "data": map[string]any{"protocol": "ppaccessory", "version": 1, "minorVersion": 1, "serverInstanceId": "srv-1", "gameVersion": "test"}})
 		for {
@@ -131,6 +133,10 @@ func (m *mockPureplay) handle(msg map[string]any) {
 
 // command applies a command to the mock's single player and answers like Pureplay.
 func (m *mockPureplay) command(id, name string, data map[string]any) {
+	if name == "test.rate_limited" {
+		m.write(map[string]any{"type": "response", "id": id, "ok": false, "error": map[string]any{"code": "rate_limited", "message": "Slow down.", "retryAfterMs": 50}})
+		return
+	}
 	m.mu.Lock()
 	p := &m.snap.Players[0]
 	idx := 0

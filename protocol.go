@@ -237,6 +237,84 @@ type ShotLaunched struct {
 	DirectionDeg   *float64 `json:"directionDeg"` // positive = right of the target line
 	BackSpinRpm    *float64 `json:"backSpinRpm"`
 	SideSpinRpm    *float64 `json:"sideSpinRpm"`
+	// API 1.1. Measured is the strike before the lie penalty; Club is usually nil here and arrives
+	// on shot.completed instead; Projected is the flight on flat ground at sea level with no wind
+	// (nil for a putt).
+	Measured  *ShotMeasured  `json:"measured"`
+	Club      *ShotClub      `json:"club"`
+	Projected *ShotProjected `json:"projected"`
+}
+
+// ShotMeasured is the strike as the launch monitor read it, before the lie penalty and any power
+// boost (API 1.1). Positive direction, spin axis and side spin are to the right for both hands.
+type ShotMeasured struct {
+	BallSpeedMs    *float64 `json:"ballSpeedMs"`
+	LaunchAngleDeg *float64 `json:"launchAngleDeg"`
+	DirectionDeg   *float64 `json:"directionDeg"`
+	TotalSpinRpm   *float64 `json:"totalSpinRpm"`
+	SpinAxisDeg    *float64 `json:"spinAxisDeg"`
+	BackSpinRpm    *float64 `json:"backSpinRpm"`
+	SideSpinRpm    *float64 `json:"sideSpinRpm"`
+}
+
+// ShotClub is the launch monitor's club data (API 1.1). Monitors that don't measure a value send 0,
+// so use Measured and ImpactPoint rather than reading zeros as a perfect strike.
+type ShotClub struct {
+	HeadSpeedMs    *float64 `json:"headSpeedMs"`
+	SmashFactor    *float64 `json:"smashFactor"`
+	AttackAngleDeg *float64 `json:"attackAngleDeg"`
+	PathDeg        *float64 `json:"pathDeg"`
+	FaceAngleDeg   *float64 `json:"faceAngleDeg"`
+	DynamicLoftDeg *float64 `json:"dynamicLoftDeg"`
+	// ImpactPointXMm / YMm: where on the face the ball was struck, mm from the sweet spot;
+	// +X toward the toe, +Y above centre.
+	ImpactPointXMm *float64 `json:"impactPointXMm"`
+	ImpactPointYMm *float64 `json:"impactPointYMm"`
+}
+
+func nonZero(vs ...*float64) bool {
+	for _, v := range vs {
+		if v != nil && *v != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Measured reports that the monitor sent real club data: some value other than zero. All zeros
+// means it measured nothing.
+func (c *ShotClub) Measured() bool {
+	return c != nil && nonZero(c.HeadSpeedMs, c.SmashFactor, c.AttackAngleDeg, c.PathDeg, c.FaceAngleDeg, c.DynamicLoftDeg)
+}
+
+// ImpactPoint is where on the face the ball was struck. ok is false when it wasn't measured: the
+// spec sends 0, 0 then, so an exactly centred strike can't be told apart and also reads as unmeasured.
+func (c *ShotClub) ImpactPoint() (xMm, yMm float64, ok bool) {
+	if c == nil || !nonZero(c.ImpactPointXMm, c.ImpactPointYMm) {
+		return 0, 0, false
+	}
+	return *c.ImpactPointXMm, *c.ImpactPointYMm, true
+}
+
+// ShotProjected is the flight the strike would have on flat ground at sea level with no wind: the
+// game's "raw" numbers (API 1.1, on shot.launched).
+type ShotProjected struct {
+	CarryM          *float64 `json:"carryM"`
+	ApexM           *float64 `json:"apexM"`
+	OfflineM        *float64 `json:"offlineM"` // positive = right
+	CurveM          *float64 `json:"curveM"`
+	DescentAngleDeg *float64 `json:"descentAngleDeg"`
+}
+
+// ShotImpact is "shot.impact" (API 1.1): the ball in flight struck something. Kind is ground,
+// trunk, leaves, water or cup. Surface is nil for leaves and cup. Bounced false on water means the
+// ball sank; on ground it means the ball landed and stayed down.
+type ShotImpact struct {
+	ShotID   string  `json:"shotId"`
+	PlayerID int     `json:"playerId"`
+	Kind     string  `json:"kind"`
+	Surface  *string `json:"surface"`
+	Bounced  bool    `json:"bounced"`
 }
 
 // ShotCompleted is Pureplay's result for a shot.
@@ -258,6 +336,12 @@ type ShotCompleted struct {
 	End              *Vec3    `json:"end"`
 	Lie              string   `json:"lie"`
 	HoleStrokes      int      `json:"holeStrokes"`
+	// API 1.1. OfflineM: where the ball finished off the aim line, positive = right (nil with no
+	// aim). DescentAngleDeg: nil when the ball never landed.
+	OfflineM        *float64      `json:"offlineM"`
+	DescentAngleDeg *float64      `json:"descentAngleDeg"`
+	Measured        *ShotMeasured `json:"measured"`
+	Club            *ShotClub     `json:"club"`
 }
 
 // ClubChanged is "player.club_changed".

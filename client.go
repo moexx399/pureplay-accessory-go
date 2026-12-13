@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 )
@@ -77,12 +78,25 @@ type Client struct {
 	onEvent  []func(Event)
 	onChange []func()
 	snapshot json.RawMessage
+	// resyncQueued: a state.get is already scheduled, so further events in the burst don't add one.
+	resyncQueued bool
+	snapshotAt   time.Time // when the last snapshot arrived
 }
 
-// New makes a Client. Nothing connects until Run.
+// maxClientName is the longest client name Pureplay accepts in pair.
+const maxClientName = 64
+
+// New makes a Client. Nothing connects until Run. A ClientName over 64 characters is cut to 64.
 func New(cfg Config) *Client {
 	if cfg.URL == "" {
 		cfg.URL = DefaultURL
+	}
+	if utf8.RuneCountInString(cfg.ClientName) > maxClientName {
+		// Pureplay refuses a longer name with bad_request and the client would wait in pairing forever.
+		cfg.ClientName = string([]rune(cfg.ClientName)[:maxClientName])
+		if cfg.Logf != nil {
+			cfg.Logf("pureplay: ClientName is longer than %d characters; using %q", maxClientName, cfg.ClientName)
+		}
 	}
 	if cfg.ClientVersion == "" {
 		cfg.ClientVersion = "1.0"
@@ -113,7 +127,9 @@ func (c *Client) logf(format string, args ...any) {
 // connection's reader goroutine: return quickly.
 func (c *Client) OnEvent(f func(Event)) { c.mu.Lock(); c.onEvent = append(c.onEvent, f); c.mu.Unlock() }
 
-// OnChange registers a callback for any change of State or Status.
+// OnChange registers a callback for any change of State or Status. Callbacks can run at the same
+// time from more than one goroutine: the connection's reader, and any goroutine whose aim command
+// just completed. Make them safe for that (and quick).
 func (c *Client) OnChange(f func()) { c.mu.Lock(); c.onChange = append(c.onChange, f); c.mu.Unlock() }
 
 func (c *Client) changed() {
@@ -335,13 +351,22 @@ func (c *Client) onMessageEvent(m envelope) {
 	}
 	if name == "state.snapshot" {
 		c.snapshot = append(json.RawMessage(nil), m.Data...)
+		c.snapshotAt = time.Now()
 	}
 	resync := c.st.apply(name, m.Data)
+	if (gap || resync) && !c.resyncQueued {
+		// One shot raises shot.completed, phase.changed, turn.changed and shot.initialized within
+		// milliseconds; wait a moment so the whole burst costs a single snapshot.
+		c.resyncQueued = true
+		time.AfterFunc(resyncDelay, func() {
+			c.mu.Lock()
+			c.resyncQueued = false
+			c.mu.Unlock()
+			c.RequestSnapshot()
+		})
+	}
 	evs := append([]func(Event){}, c.onEvent...)
 	c.mu.Unlock()
-	if gap || resync {
-		go c.RequestSnapshot()
-	}
 	ev := Event{Name: name, Time: m.Time, RequestID: m.RequestID, Data: m.Data}
 	if m.Seq != nil {
 		ev.Seq = *m.Seq
@@ -369,6 +394,11 @@ func (c *Client) closed(conn *websocket.Conn, err error, refusal *apiError) time
 	for id, ch := range c.pending {
 		close(ch)
 		delete(c.pending, id)
+	}
+	if c.halt && code == 0 {
+		// We closed the socket ourselves after stopping for good (an unsupported protocol
+		// version): keep that status rather than reporting Pureplay as unreachable.
+		return 0
 	}
 	switch code {
 	case CloseUnauthorised:
@@ -425,17 +455,24 @@ func (c *Client) RequestSnapshot() error {
 	return c.send(map[string]any{"type": "state.get", "id": id})
 }
 
+// resyncDelay is how long a resync waits for the rest of an event burst.
+const resyncDelay = 100 * time.Millisecond
+
 func (c *Client) refreshLoop(conn *websocket.Conn) {
 	t := time.NewTicker(c.cfg.RefreshInterval)
 	defer t.Stop()
 	for range t.C {
 		c.mu.Lock()
 		same := c.conn == conn
+		// The poll is only a safety net: skip it when a snapshot arrived recently anyway.
+		fresh := time.Since(c.snapshotAt) < c.cfg.RefreshInterval/2
 		c.mu.Unlock()
 		if !same {
 			return
 		}
-		c.RequestSnapshot()
+		if !fresh {
+			c.RequestSnapshot()
+		}
 	}
 }
 

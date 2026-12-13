@@ -2,10 +2,15 @@ package accessory
 
 import (
 	"context"
+	"errors"
 	"math"
+	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func startClient(t *testing.T, m *mockPureplay, tokens TokenStore) (*Client, context.CancelFunc) {
@@ -152,6 +157,59 @@ func TestReadOnlyRefusesCommands(t *testing.T) {
 	}
 }
 
+func TestRateLimitedCarriesRetryAfter(t *testing.T) {
+	m := newMock(t)
+	c, _ := startClient(t, m, nil)
+	_, err := c.Command(context.Background(), "test.rate_limited", nil)
+	var ce *CommandError
+	if !errors.As(err, &ce) || ce.Code != "rate_limited" || ce.RetryAfter != 50*time.Millisecond {
+		t.Fatalf("got %#v", err)
+	}
+}
+
+func TestLongClientNameIsCut(t *testing.T) {
+	m := newMock(t)
+	name := strings.Repeat("é", 70)
+	c := New(Config{URL: m.url(), ClientName: name, RefreshInterval: -1})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, "pair sent", func() bool { return len(m.sent("pair")) > 0 })
+	sent := m.sent("pair")[0]["data"].(map[string]any)["client"].(string)
+	if sent != strings.Repeat("é", 64) {
+		t.Fatalf("pair client name has %d characters, want 64", utf8.RuneCountInString(sent))
+	}
+}
+
+func TestFileTokenStoreSave(t *testing.T) {
+	dir := t.TempDir()
+	f := FileTokenStore(filepath.Join(dir, "nested", "token.json"))
+	if err := f.Save(Token{Token: "A", ClientID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Save(Token{Token: "B", ClientID: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := f.Load(); err != nil || tok.Token != "B" {
+		t.Fatalf("load: %+v %v", tok, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "nested", "*.tmp")); len(left) != 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(string(f)); fi.Mode().Perm() != 0o600 {
+			t.Errorf("mode %v, want 0600", fi.Mode().Perm())
+		}
+	}
+	// a directory that can't be created is reported, not ignored
+	blocker := filepath.Join(dir, "file")
+	os.WriteFile(blocker, nil, 0o600)
+	if err := FileTokenStore(filepath.Join(blocker, "token.json")).Save(Token{Token: "C"}); err == nil {
+		t.Error("Save under a file succeeded")
+	}
+}
+
 func TestRemovedAppClearsTokenAndPairsAgain(t *testing.T) {
 	m := newMock(t)
 	tokens := &MemoryTokenStore{}
@@ -175,6 +233,24 @@ func TestDeniedStopsUntilRetry(t *testing.T) {
 	waitFor(t, "connected after Retry", func() bool { return c.Status().State == StateConnected })
 }
 
+func TestUnsupportedVersionKeepsItsStatus(t *testing.T) {
+	m := newMock(t)
+	m.version = 2
+	c := New(Config{URL: m.url(), ClientName: "Test App", RefreshInterval: -1, Logf: t.Logf})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, "unsupported", func() bool { return c.Status().State == StateUnsupported })
+	time.Sleep(300 * time.Millisecond) // the socket close that follows must not overwrite it
+	if s := c.Status(); s.State != StateUnsupported {
+		t.Fatalf("status after the close: %s (%s), want unsupported", s.State, s.Message)
+	}
+	if n := len(m.sent("pair")); n != 0 {
+		t.Fatalf("sent %d pair messages to an unsupported version", n)
+	}
+}
+
 func TestSeqGapAndShotsResync(t *testing.T) {
 	m := newMock(t)
 	c, _ := startClient(t, m, nil)
@@ -191,6 +267,42 @@ func TestSeqGapAndShotsResync(t *testing.T) {
 		t.Errorf("last shot %+v", ls)
 	}
 	waitFor(t, "state.get after a shot", func() bool { return len(m.sent("state.get")) > before })
+}
+
+func TestShotBurstCostsOneSnapshot(t *testing.T) {
+	m := newMock(t)
+	startClient(t, m, nil)
+	time.Sleep(200 * time.Millisecond)
+	before := len(m.sent("state.get"))
+	for _, e := range []string{"shot.completed", "phase.changed", "turn.changed", "shot.initialized"} {
+		m.event(e, map[string]any{"shotId": "s1"}, nil)
+	}
+	waitFor(t, "a resync", func() bool { return len(m.sent("state.get")) > before })
+	time.Sleep(300 * time.Millisecond)
+	if n := len(m.sent("state.get")) - before; n != 1 {
+		t.Fatalf("%d state.get requests for one shot's events, want 1", n)
+	}
+}
+
+func TestRefreshSkipsWhenSnapshotIsFresh(t *testing.T) {
+	m := newMock(t)
+	c := New(Config{URL: m.url(), ClientName: "Test App", RefreshInterval: 400 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, "connected", func() bool { return c.Status().State == StateConnected })
+	// Keep snapshots arriving through other means: the poll should stay quiet.
+	stop := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(stop) {
+		m.event("state.snapshot", m.snap, nil)
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := len(m.sent("state.get")); n != 0 {
+		t.Fatalf("%d refresh polls while snapshots were fresh, want 0", n)
+	}
+	// Once they stop, the poll resumes.
+	waitFor(t, "a refresh poll", func() bool { return len(m.sent("state.get")) > 0 })
 }
 
 func TestEventsCallback(t *testing.T) {

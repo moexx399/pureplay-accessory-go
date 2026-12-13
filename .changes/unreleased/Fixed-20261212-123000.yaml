@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'A ClientName over 64 characters is cut to 64 instead of leaving pairing stuck (#10); FileTokenStore.Save reports a directory it cannot create and writes atomically (temp file + rename) (#12)'
+time: 2026-12-12T12:30:00.0000000-06:00
