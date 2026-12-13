@@ -23,7 +23,7 @@ c.OnEvent(func(e accessory.Event) {
 })
 go c.Run(ctx)
 
-s := c.State()                 // a copy: safe to keep
+s := c.State()                 // a copy: safe to keep and read (don't write through its pointers)
 d, _ := s.DistanceToPinM()     // straight line, matches the game's HUD
 c.ClubByName(ctx, "52°")       // commands need the player to allow control
 c.AimRotate(ctx, 2)            // 2° right
@@ -67,7 +67,7 @@ Refusals come back as `*CommandError` (`IsCommandError(err, "not_ready")`). Ther
 These were found against real Pureplay builds (November 2026):
 
 - **Apps must send text frames.** Pureplay sends binary frames, but a `pair` sent as a binary frame is silently ignored: no prompt, no error.
-- **`aim.nudge` with a hidden aim marker** rotates the world origin about the ball, so the aim jumps far off to one side. `AimRotate` and `AimMove` work out the target and use `aim.set`.
+- **`aim.nudge` with a hidden aim marker** rotated the world origin about the ball on 2026-11 builds, so the aim jumped far off to one side; API 1.1 turns the line to the pin instead. `AimRotate` works out the target and uses `aim.set` when it can. Since 2026-12-04, `aim.set` and world positions are for [approved apps](https://github.com/PureplayGolf/Pureplay-Accessory/blob/main/docs/protocol.md#restricted-to-approved-apps) only, so for other apps `AimRotate` falls back to `aim.nudge`, and `AimMove` / `AimAt` can't work.
 - **Stale data after a new hole.** A player's `lie`, `club` and `distanceToHoleM` can still be the previous hole's on the next tee. `OnGreen` / `OnTee` use the per-hole flag and stroke count, and `DistanceToPinM` uses the ball and pin positions.
 - **Entering the driving range from the menu sends no match or hole events.** The client also re-reads the state on phase and shot-setup events, and every `RefreshInterval` (10 s; set it negative to turn it off).
 - **Practice areas** report an active match with zero holes. A snapshot taken in the menu can say "no match" while the range waits for a shot. `Mode()` covers both.

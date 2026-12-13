@@ -31,8 +31,11 @@
 // Things learned against real Pureplay builds (November 2026) that this package handles:
 //
 //   - Apps must send text frames. Pureplay sends binary frames but silently ignores a binary "pair".
-//   - aim.nudge rotates the world origin about the ball when the aim marker is hidden, so the aim
-//     jumps far away. AimRotate and AimMove compute the target and use aim.set instead.
+//   - On 2026-11 builds aim.nudge rotated the world origin about the ball when the aim marker was
+//     hidden, so the aim jumped far away (API 1.1 turns the line to the pin instead). AimRotate
+//     computes the target and uses aim.set when it can. aim.set and world positions are for
+//     approved apps only (since 2026-12-04); for other apps AimRotate falls back to aim.nudge, and
+//     AimMove and AimAt can't work.
 //   - After a new hole starts, a player's lie, club and distanceToHoleM can still be the previous
 //     hole's. OnGreen and OnTee use the per-hole flag and stroke count; DistanceToPinM uses the ball
 //     and pin positions.

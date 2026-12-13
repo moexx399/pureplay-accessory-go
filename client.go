@@ -110,7 +110,9 @@ func (c *Client) logf(format string, args ...any) {
 // connection's reader goroutine: return quickly.
 func (c *Client) OnEvent(f func(Event)) { c.mu.Lock(); c.onEvent = append(c.onEvent, f); c.mu.Unlock() }
 
-// OnChange registers a callback for any change of State or Status.
+// OnChange registers a callback for any change of State or Status. Callbacks can run at the same
+// time from more than one goroutine: the connection's reader, and any goroutine whose aim command
+// just completed. Make them safe for that (and quick).
 func (c *Client) OnChange(f func()) { c.mu.Lock(); c.onChange = append(c.onChange, f); c.mu.Unlock() }
 
 func (c *Client) changed() {
