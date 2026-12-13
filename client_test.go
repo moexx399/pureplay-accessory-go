@@ -208,6 +208,42 @@ func TestSeqGapAndShotsResync(t *testing.T) {
 	waitFor(t, "state.get after a shot", func() bool { return len(m.sent("state.get")) > before })
 }
 
+func TestShotBurstCostsOneSnapshot(t *testing.T) {
+	m := newMock(t)
+	startClient(t, m, nil)
+	time.Sleep(200 * time.Millisecond)
+	before := len(m.sent("state.get"))
+	for _, e := range []string{"shot.completed", "phase.changed", "turn.changed", "shot.initialized"} {
+		m.event(e, map[string]any{"shotId": "s1"}, nil)
+	}
+	waitFor(t, "a resync", func() bool { return len(m.sent("state.get")) > before })
+	time.Sleep(300 * time.Millisecond)
+	if n := len(m.sent("state.get")) - before; n != 1 {
+		t.Fatalf("%d state.get requests for one shot's events, want 1", n)
+	}
+}
+
+func TestRefreshSkipsWhenSnapshotIsFresh(t *testing.T) {
+	m := newMock(t)
+	c := New(Config{URL: m.url(), ClientName: "Test App", RefreshInterval: 400 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, "connected", func() bool { return c.Status().State == StateConnected })
+	// Keep snapshots arriving through other means: the poll should stay quiet.
+	stop := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(stop) {
+		m.event("state.snapshot", m.snap, nil)
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := len(m.sent("state.get")); n != 0 {
+		t.Fatalf("%d refresh polls while snapshots were fresh, want 0", n)
+	}
+	// Once they stop, the poll resumes.
+	waitFor(t, "a refresh poll", func() bool { return len(m.sent("state.get")) > 0 })
+}
+
 func TestEventsCallback(t *testing.T) {
 	m := newMock(t)
 	got := make(chan Event, 10)
