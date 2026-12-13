@@ -63,6 +63,9 @@ func lenient(err error) bool {
 	return err == nil || errors.As(err, &te)
 }
 
+// decode is the lenient json.Unmarshal the tracker uses.
+func decode(raw json.RawMessage, v any) bool { return lenient(json.Unmarshal(raw, v)) }
+
 // MatchStarted is "match.started", sent once when a round starts (not to a client that connects
 // mid-round: its snapshot has the same data). From API 1.1 it carries the course table and the
 // round's settings.
