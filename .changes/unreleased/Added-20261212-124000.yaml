@@ -1,3 +1,0 @@
-kind: Added
-body: 'API 1.1 shot data: ShotMeasured, ShotClub (with Measured and ImpactPoint, which treat zeros as not measured), ShotProjected and ShotImpact; ShotLaunched/ShotCompleted gain them plus OfflineM and DescentAngleDeg; LastShot.Launched keeps the launch, and LastShot takes measured and club data from the launch when shot.completed has none (#8)'
-time: 2026-12-12T12:40:00.0000000-06:00
