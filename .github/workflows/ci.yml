@@ -13,7 +13,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v5
         with:
@@ -31,6 +31,10 @@ jobs:
         run: go vet ./...
 
       - name: Staticcheck
+        # staticcheck needs a newer Go than go.mod's 1.22, and setup-go v6+ sets
+        # GOTOOLCHAIN=local, which stops go from fetching it. The library keeps 1.22.
+        env:
+          GOTOOLCHAIN: auto
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
       - name: Build
@@ -49,7 +53,7 @@ jobs:
       !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
