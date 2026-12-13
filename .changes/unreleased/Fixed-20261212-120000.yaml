@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'An unsupported protocol version is reported as StateUnsupported; the socket close that follows no longer overwrites it with "Pureplay is not reachable" (#3)'
+time: 2026-12-12T12:00:00.0000000-06:00
