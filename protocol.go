@@ -84,7 +84,7 @@ type Session struct {
 	// Mode is what the player is doing, e.g. "DrivingRange" (sent from API 1.1, late November 2026
 	// builds). Empty on older builds.
 	Mode         string          `json:"mode"`
-	Drill        json.RawMessage `json:"drill"` // the practice drill, when one is running (null otherwise)
+	Drill        json.RawMessage `json:"drill"` // the practice drill, when one is running (null otherwise); see DrillName
 	MatchID      *string         `json:"matchId"`
 	Phase        string          `json:"phase"`
 	IsTeamGame   bool            `json:"isTeamGame"`
@@ -93,12 +93,51 @@ type Session struct {
 	Paused       bool            `json:"paused"`
 }
 
+// DrillName is the Training Center drill (Target, ShotShaping, Ladder, WedgeMatrix, BagMapping,
+// FreePractice), or "" when none is running.
+func (s *Session) DrillName() string {
+	var d string
+	if s == nil || json.Unmarshal(s.Drill, &d) != nil {
+		return ""
+	}
+	return d
+}
+
 // Course is the snapshot's course section. Practice areas report HoleCount 0.
 type Course struct {
 	CourseID    string `json:"courseId"`
 	DisplayName string `json:"displayName"`
 	HoleCount   int    `json:"holeCount"`
-	TotalPar    int    `json:"totalPar"`
+	TotalPar    int    `json:"totalPar"` // the whole course at its own par
+	// API 1.1. RoundPar is the round being played: only the holes in play, each at the par this
+	// round plays it. Use it for a scoreboard, TotalPar to describe the course.
+	RoundPar int          `json:"roundPar"`
+	Holes    []CourseHole `json:"holes"` // one per hole of the course; don't assume 18
+}
+
+// CourseHole is one hole of the course table (API 1.1). Par is the round's par for it.
+type CourseHole struct {
+	Number      int          `json:"number"`
+	Par         int          `json:"par"`
+	StrokeIndex int          `json:"strokeIndex"`
+	InPlay      bool         `json:"inPlay"`
+	Yardages    []TeeYardage `json:"yardages"`
+}
+
+// Yards returns the hole's yardage from a tee (a player's Tee), or false when it has none.
+func (h CourseHole) Yards(tee string) (int, bool) {
+	for _, y := range h.Yardages {
+		if y.Tee == tee {
+			return y.Yards, true
+		}
+	}
+	return 0, false
+}
+
+// TeeYardage is a hole's length in whole yards from one tee.
+type TeeYardage struct {
+	Tee   string `json:"tee"`
+	Yards int    `json:"yards"`
 }
 
 // Hole is the current hole.
@@ -123,6 +162,8 @@ type PlayerHole struct {
 	HoledOut        bool `json:"holedOut"`
 	OnGreen         bool `json:"onGreen"`
 	HandicapStrokes int  `json:"handicapStrokes"`
+	Gimme           bool `json:"gimme"`    // API 1.1: the last putt was given
+	Conceded        bool `json:"conceded"` // API 1.1: the hole ended without the ball in the cup
 }
 
 // SnapshotPlayer is one player as the snapshot describes them.
@@ -145,9 +186,18 @@ type SnapshotPlayer struct {
 	Lie             *string     `json:"lie"`
 	DistanceToHoleM *float64    `json:"distanceToHoleM"`
 	Bag             []BagClub   `json:"bag"`
+	// API 1.1. Tee is the player's tee (a key into CourseHole.Yardages). Color is the team or
+	// player colour as "#RRGGBB"; ColorName is the game's word for it in the game's language
+	// (display it, match on Color), nil when it has none.
+	Tee       *string `json:"tee"`
+	Color     *string `json:"color"`
+	ColorName *string `json:"colorName"`
 }
 
-// Lie is the active player's lie.
+// Lie is the active player's lie. The slopes are relative to the target line (SlopeFrame
+// "target_line"): SlopeUpDownDeg > 0 is uphill toward the target, SlopeLeftRightDeg > 0 means the
+// ground rises to the right. Handedness never inverts them. NormalWorld and the slopes are nil while
+// the ball is in the air or not yet placed.
 type Lie struct {
 	Surface           *string  `json:"surface"`
 	NormalWorld       *Vec3    `json:"normalWorld"`
@@ -181,17 +231,157 @@ type Conditions struct {
 	GreenSpeedStimp *float64 `json:"greenSpeedStimp"`
 	GreenFirmness   string   `json:"greenFirmness"`
 	FairwayFirmness string   `json:"fairwayFirmness"`
-	ElevationM      *float64 `json:"elevationM"` // the course's altitude
+	// GreenFirmnessLevel / FairwayFirmnessLevel: a finer firmness value; the spec shows them as null.
+	GreenFirmnessLevel   *float64 `json:"greenFirmnessLevel"`
+	FairwayFirmnessLevel *float64 `json:"fairwayFirmnessLevel"`
+	ElevationM           *float64 `json:"elevationM"` // the course's altitude
 }
 
 // Settings is the round as configured (snapshot "settings", match.started and
-// match.settings_changed, API 1.1). Only the parts this package reads are decoded.
+// match.settings_changed, API 1.1); nil until a round has been set up.
 type Settings struct {
-	Format       string      `json:"format"`
-	ScoringModel *string     `json:"scoringModel"`
-	Holes        []int       `json:"holes"`
-	DefaultTee   *string     `json:"defaultTee"`
-	Conditions   *Conditions `json:"conditions"`
+	Format        string      `json:"format"`
+	ScoringModel  *string     `json:"scoringModel"` // Stroke, Stableford, MatchPlay
+	TeamStructure *string     `json:"teamStructure"`
+	Holes         []int       `json:"holes"` // the hole numbers in play
+	PinSet        *string     `json:"pinSet"`
+	DefaultTee    *string     `json:"defaultTee"`
+	Putting       *Putting    `json:"putting"`
+	Conditions    *Conditions `json:"conditions"`
+	Teams         []Team      `json:"teams"` // empty outside a team game
+	// The rule blocks below are named by the spec without their fields, so they are kept as the
+	// JSON Pureplay sent; each is null unless it applies to the round.
+	Mulligans     json.RawMessage `json:"mulligans"`
+	Concede       json.RawMessage `json:"concede"`
+	Wagers        json.RawMessage `json:"wagers"` // the stakes; results are in Snapshot.Wagers
+	Stableford    json.RawMessage `json:"stableford"`
+	MatchPlay     json.RawMessage `json:"matchPlay"`
+	Scramble      json.RawMessage `json:"scramble"`
+	Shamble       json.RawMessage `json:"shamble"`
+	AlternateShot json.RawMessage `json:"alternateShot"`
+	Tournament    json.RawMessage `json:"tournament"`
+}
+
+// Putting is the round's putting setup (settings.putting, API 1.1).
+type Putting struct {
+	Mode           string   `json:"mode"` // e.g. "SimPutting"
+	Gimme          bool     `json:"gimme"`
+	GimmeRadiusM   *float64 `json:"gimmeRadiusM"`
+	OnePuttRadiusM *float64 `json:"onePuttRadiusM"`
+	TwoPuttRadiusM *float64 `json:"twoPuttRadiusM"`
+}
+
+// Team is one team in a team game (settings.teams, API 1.1).
+type Team struct {
+	TeamIndex int     `json:"teamIndex"`
+	Name      string  `json:"name"`
+	Color     string  `json:"color"`     // "#RRGGBB"
+	ColorName *string `json:"colorName"` // display text in the game's language
+}
+
+// ShotState is the snapshot's shot section: the shot waiting to be played or in flight. State is
+// AwaitingLaunch while the game waits for it, else Resolving. The section is nil between shots.
+type ShotState struct {
+	ShotID       string `json:"shotId"`
+	PlayerID     int    `json:"playerId"`
+	HoleNumber   int    `json:"holeNumber"`
+	StrokeNumber int    `json:"strokeNumber"`
+	State        string `json:"state"`
+}
+
+// Ruling is a decision Pureplay is waiting on (snapshot "ruling" and "ruling.required"). One with
+// BlocksPlay adds the awaiting_decision blocker; others are offers the player may ignore by playing
+// on. Outcome is why it was raised (Water, Unplayable, Green), nil with PlayerID for a scramble
+// team ball selection. AllowedActions: AcceptShot, TakeDrop, Mulligan...
+type Ruling struct {
+	RulingID       string   `json:"rulingId"`
+	ShotID         *string  `json:"shotId"`
+	PlayerID       *int     `json:"playerId"`
+	Outcome        *string  `json:"outcome"`
+	Reason         string   `json:"reason"`
+	AllowedActions []string `json:"allowedActions"`
+	BlocksPlay     bool     `json:"blocksPlay"`
+}
+
+// PlayerScorecard is one player's finished holes (snapshot "scorecard", API 1.1). A hole appears
+// when the player finishes it, so len(Holes) is the holes they have played.
+type PlayerScorecard struct {
+	PlayerID int             `json:"playerId"`
+	Holes    []ScorecardHole `json:"holes"`
+}
+
+// ScorecardHole is one finished hole. In Scramble, Shamble and Alternate Shot each member's row is
+// the team's: Strokes is the team score and the pointer fields are nil.
+type ScorecardHole struct {
+	HoleNumber          int     `json:"holeNumber"`
+	Par                 int     `json:"par"`
+	Strokes             int     `json:"strokes"`
+	NetStrokes          *int    `json:"netStrokes"`
+	Putts               *int    `json:"putts"` // includes a gimme's stroke and auto-putt strokes
+	Gimme               *bool   `json:"gimme"`
+	AutoPuttStrokes     *int    `json:"autoPuttStrokes"`
+	Conceded            bool    `json:"conceded"`
+	HoledOut            bool    `json:"holedOut"`
+	FairwayInRegulation *string `json:"fairwayInRegulation"` // Fairway, Left, Right, NotApplicable
+	GreenInRegulation   *string `json:"greenInRegulation"`   // Made, Long, Short, Left, Right, NotApplicable
+}
+
+// Wagers is the side contests (snapshot "wagers" and "wagers.updated", API 1.1), in skins and
+// metres, not money: the stakes are in Settings.Wagers. Contests are tracked whether or not
+// Enabled (money riding on the round). Skins is nil when the round doesn't play skins.
+type Wagers struct {
+	Enabled bool          `json:"enabled"`
+	Skins   *SkinsSummary `json:"skins"`
+	Holes   []WagerHole   `json:"holes"`
+	Leaders *WagerLeaders `json:"leaders"`
+}
+
+// SkinsSummary: AtStake is what the next undecided hole is worth (one skin plus carries).
+type SkinsSummary struct {
+	AtStake float64      `json:"atStake"`
+	Totals  []SkinsTotal `json:"totals"`
+}
+
+// SkinsTotal names a player in individual play and a team (TeamIndex) in a team game.
+type SkinsTotal struct {
+	PlayerID  *int    `json:"playerId"`
+	TeamIndex *int    `json:"teamIndex"`
+	Skins     float64 `json:"skins"`
+	Rank      *int    `json:"rank"`
+}
+
+// WagerHole is one hole's contest results.
+type WagerHole struct {
+	HoleNumber         int           `json:"holeNumber"`
+	Skins              *HoleSkin     `json:"skins"`
+	NearestThePin      *ContestEntry `json:"nearestThePin"`
+	LongestDrive       *ContestEntry `json:"longestDrive"`       // par 4/5 tee shot at rest in the fairway
+	LongestDriveAnyLie *ContestEntry `json:"longestDriveAnyLie"` // any lie in play; a stat only
+}
+
+// HoleSkin: won (a winner and Awarded), carried (Carried, no winner), paid out between tied players
+// by the carry cap (no winner, Awarded > 0), or tied with carry-overs off (no winner, Awarded 0).
+type HoleSkin struct {
+	WinnerPlayerID  *int    `json:"winnerPlayerId"`
+	WinnerTeamIndex *int    `json:"winnerTeamIndex"`
+	Awarded         float64 `json:"awarded"`
+	Carried         bool    `json:"carried"`
+}
+
+// ContestEntry is a nearest-the-pin or longest-drive holder. HoleNumber is set in WagerLeaders.
+type ContestEntry struct {
+	PlayerID   int     `json:"playerId"`
+	DistanceM  float64 `json:"distanceM"`
+	HoleNumber int     `json:"holeNumber,omitempty"`
+}
+
+// WagerLeaders are the round's current holders.
+type WagerLeaders struct {
+	NearestThePinPar3  *ContestEntry `json:"nearestThePinPar3"`
+	NearestThePinPar4  *ContestEntry `json:"nearestThePinPar4"`
+	NearestThePinPar5  *ContestEntry `json:"nearestThePinPar5"`
+	LongestDrive       *ContestEntry `json:"longestDrive"`
+	LongestDriveAnyLie *ContestEntry `json:"longestDriveAnyLie"`
 }
 
 // LaunchMonitor is the launch monitor as Pureplay sees it (snapshot section "launchMonitor" and the
@@ -200,9 +390,9 @@ type LaunchMonitor struct {
 	Name          string `json:"name"`       // e.g. "Square Omni"
 	Connection    string `json:"connection"` // e.g. "Connected"
 	Connected     bool   `json:"connected"`
-	ReadyState    string `json:"readyState"`    // e.g. "NotReady", "BallDetected"
+	ReadyState    string `json:"readyState"`    // NotReady, Ready, BallDetected or Processing
 	BallDetection bool   `json:"ballDetection"` // the monitor can tell whether a ball is down
-	BallDetected  bool   `json:"ballDetected"`
+	BallDetected  bool   `json:"ballDetected"`  // false (null on the wire) unless BallDetection
 	Armed         bool   `json:"armed"`
 }
 
@@ -213,20 +403,58 @@ func (l *LaunchMonitor) BallReady() bool {
 
 // Snapshot is the full state (event "state.snapshot"). Sections that don't apply are nil.
 type Snapshot struct {
-	Session       *Session         `json:"session"`
-	LaunchMonitor *LaunchMonitor   `json:"launchMonitor"`
-	Settings      *Settings        `json:"settings"`
-	Course        *Course          `json:"course"`
-	Hole          *Hole            `json:"hole"`
-	Turn          *Turn            `json:"turn"`
-	Players       []SnapshotPlayer `json:"players"`
-	Shot          json.RawMessage  `json:"shot"`
-	Readiness     *Readiness       `json:"readiness"`
-	Lie           *Lie             `json:"lie"`
-	Ruling        json.RawMessage  `json:"ruling"`
+	Session       *Session          `json:"session"`
+	LaunchMonitor *LaunchMonitor    `json:"launchMonitor"` // API 1.1
+	Settings      *Settings         `json:"settings"`      // API 1.1
+	Course        *Course           `json:"course"`
+	Hole          *Hole             `json:"hole"`
+	Turn          *Turn             `json:"turn"`
+	Players       []SnapshotPlayer  `json:"players"`
+	Scorecard     []PlayerScorecard `json:"scorecard"` // API 1.1
+	Wagers        *Wagers           `json:"wagers"`    // API 1.1
+	Shot          *ShotState        `json:"shot"`
+	Readiness     *Readiness        `json:"readiness"`
+	Lie           *Lie              `json:"lie"`
+	Ruling        *Ruling           `json:"ruling"` // the active player's pending ruling, else the first that blocks play
+
+	// DecodeErrors lists sections that didn't fully match this package's types (a newer Pureplay
+	// build changing a field, say), by section name. Each section is decoded on its own and
+	// leniently, so the rest of the snapshot, and the rest of that section, is still filled in.
+	DecodeErrors map[string]error `json:"-"`
 }
 
-// Event payloads for the events this package reads; decode others from Event.Data yourself.
+// UnmarshalJSON decodes each section separately, so one field a newer build changed can't drop
+// the whole snapshot.
+func (s *Snapshot) UnmarshalJSON(b []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*s = Snapshot{}
+	for _, f := range []struct {
+		key string
+		dst any
+	}{
+		{"session", &s.Session}, {"launchMonitor", &s.LaunchMonitor}, {"settings", &s.Settings},
+		{"course", &s.Course}, {"hole", &s.Hole}, {"turn", &s.Turn}, {"players", &s.Players},
+		{"scorecard", &s.Scorecard}, {"wagers", &s.Wagers}, {"shot", &s.Shot},
+		{"readiness", &s.Readiness}, {"lie", &s.Lie}, {"ruling", &s.Ruling},
+	} {
+		v, ok := raw[f.key]
+		if !ok {
+			continue
+		}
+		if err := json.Unmarshal(v, f.dst); err != nil {
+			if s.DecodeErrors == nil {
+				s.DecodeErrors = map[string]error{}
+			}
+			s.DecodeErrors[f.key] = err
+		}
+	}
+	return nil
+}
+
+// Event payloads. The rest are in events.go; DecodeEvent decodes any of them.
 
 // ShotLaunched: the values the ball flew with (after lie penalties), not raw launch monitor data.
 type ShotLaunched struct {
@@ -237,6 +465,9 @@ type ShotLaunched struct {
 	DirectionDeg   *float64 `json:"directionDeg"` // positive = right of the target line
 	BackSpinRpm    *float64 `json:"backSpinRpm"`
 	SideSpinRpm    *float64 `json:"sideSpinRpm"`
+	// PowerPct and SpinPct are the lie penalty applied, picked from the lie's range (API 1.1).
+	PowerPct *float64 `json:"powerPct"`
+	SpinPct  *float64 `json:"spinPct"`
 	// API 1.1. Measured is the strike before the lie penalty; Club is usually nil here and arrives
 	// on shot.completed instead; Projected is the flight on flat ground at sea level with no wind
 	// (nil for a putt).
@@ -338,8 +569,11 @@ type ShotCompleted struct {
 	HoleStrokes      int      `json:"holeStrokes"`
 	// API 1.1. OfflineM: where the ball finished off the aim line, positive = right (nil with no
 	// aim). DescentAngleDeg: nil when the ball never landed.
-	OfflineM        *float64      `json:"offlineM"`
-	DescentAngleDeg *float64      `json:"descentAngleDeg"`
+	OfflineM        *float64 `json:"offlineM"`
+	DescentAngleDeg *float64 `json:"descentAngleDeg"`
+	// ConcededStrokes is the strokes this shot holed out without a swing: 1 for a gimme, 1 to 3 for
+	// an auto-putt, else 0 (API 1.1).
+	ConcededStrokes int           `json:"concededStrokes"`
 	Measured        *ShotMeasured `json:"measured"`
 	Club            *ShotClub     `json:"club"`
 }
@@ -371,12 +605,16 @@ type BagChanged struct {
 }
 
 // LieChanged is "lie.changed".
+// Reason is teed, ball_at_rest or aim_changed. On a machine that joined someone else's round
+// ShotID is nil. See Lie for the slope conventions.
 type LieChanged struct {
 	ShotID            *string  `json:"shotId"`
 	PlayerID          int      `json:"playerId"`
 	Surface           *string  `json:"surface"`
+	NormalWorld       *Vec3    `json:"normalWorld"`
 	SlopeUpDownDeg    *float64 `json:"slopeUpDownDeg"`
 	SlopeLeftRightDeg *float64 `json:"slopeLeftRightDeg"`
+	SlopeFrame        string   `json:"slopeFrame"`
 	Reason            string   `json:"reason"`
 	LieEffect
 }
