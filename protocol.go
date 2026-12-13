@@ -39,7 +39,11 @@ type BagClub struct {
 
 // Hello is the first message on every connection, before pairing.
 type Hello struct {
+	Protocol         string `json:"protocol"` // "ppaccessory"
 	Version          int    `json:"version"`
+	MinorVersion     int    `json:"minorVersion"` // 1 from API 1.1; absent (0) on older builds
+	Game             string `json:"game"`
+	Paired           bool   `json:"paired"`           // always false: hello arrives before pairing
 	ServerInstanceID string `json:"serverInstanceId"` // changes when Pureplay restarts
 	ConnectionID     string `json:"connectionId"`
 	GameVersion      string `json:"gameVersion"`

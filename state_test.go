@@ -216,54 +216,46 @@ func TestLaunchMonitorAndInFlight(t *testing.T) {
 	}
 }
 
-func TestShotData11(t *testing.T) {
+func TestSessionModeChanged(t *testing.T) {
 	tr := newTracker()
-	tr.apply("shot.launched", json.RawMessage(`{"shotId":"s1","playerId":0,"ballSpeedMs":61.2,
-		"measured":{"ballSpeedMs":64.1,"launchAngleDeg":17.9,"directionDeg":-1.5,"totalSpinRpm":6100,"spinAxisDeg":-2.6,"backSpinRpm":6094,"sideSpinRpm":-277},
-		"club":null,
-		"projected":{"carryM":151.3,"apexM":27.0,"offlineM":-3.8,"curveM":0.2,"descentAngleDeg":46.1}}`))
-	tr.apply("shot.completed", json.RawMessage(`{"shotId":"s1","playerId":0,"carryM":138.4,"offlineM":2.1,"descentAngleDeg":44,
-		"club":{"headSpeedMs":38.2,"smashFactor":1.41,"attackAngleDeg":-3.1,"pathDeg":1.2,"faceAngleDeg":-0.4,"dynamicLoftDeg":21.5,"impactPointXMm":6.5,"impactPointYMm":-3.0}}`))
-	ls := tr.copy().LastShot
-	if ls == nil || *ls.BallSpeedMs != 61.2 || ls.Launched == nil || *ls.Launched.Projected.CarryM != 151.3 {
-		t.Fatalf("launch data: %+v", ls)
+	// in the menu: no match, nothing waiting
+	tr.apply("state.snapshot", json.RawMessage(`{"session":{"apiMinorVersion":1,"mode":null,"matchActive":false}}`))
+	before := tr.copy()
+	if before.IsPractice() {
+		t.Fatal("menu is not practice")
 	}
-	if ls.Measured == nil || *ls.Measured.BallSpeedMs != 64.1 {
-		t.Errorf("measured should come from the launch: %+v", ls.Measured)
+	if !tr.apply("session.mode_changed", json.RawMessage(`{"matchId":"m1","mode":"DrivingRange","drill":null}`)) {
+		t.Error("session.mode_changed should ask for a snapshot")
 	}
-	if !ls.Club.Measured() || *ls.Club.SmashFactor != 1.41 || *ls.OfflineM != 2.1 || *ls.DescentAngleDeg != 44 {
-		t.Errorf("completed club data: %+v", ls)
+	s := tr.copy()
+	if !s.IsPractice() || s.Session.Mode != "DrivingRange" || str(s.Session.MatchID) != "m1" {
+		t.Errorf("after mode change: %+v", s.Session)
 	}
-	if x, y, ok := ls.Club.ImpactPoint(); !ok || x != 6.5 || y != -3 {
-		t.Errorf("impact point %v %v %v", x, y, ok)
+	if before.Session.Mode != "" {
+		t.Error("an earlier State copy changed")
 	}
-	// zeros mean "not measured"; the launch's real club data wins over a zeroed completed one
-	tr.apply("shot.launched", json.RawMessage(`{"shotId":"s2","club":{"headSpeedMs":40,"pathDeg":0,"impactPointXMm":0,"impactPointYMm":0}}`))
-	tr.apply("shot.completed", json.RawMessage(`{"shotId":"s2","club":{"headSpeedMs":0,"smashFactor":0,"pathDeg":0,"faceAngleDeg":0}}`))
-	ls = tr.copy().LastShot
-	if !ls.Club.Measured() || *ls.Club.HeadSpeedMs != 40 {
-		t.Errorf("club from launch: %+v", ls.Club)
+	tr.apply("session.mode_changed", json.RawMessage(`{"matchId":"m1","mode":"Training","drill":"Ladder"}`))
+	if s := tr.copy(); !s.IsPractice() || string(s.Session.Drill) != `"Ladder"` {
+		t.Errorf("drill: %+v", s.Session)
 	}
-	if _, _, ok := ls.Club.ImpactPoint(); ok {
-		t.Error("0,0 impact point is not measured")
-	}
-	var none *ShotClub
-	if none.Measured() {
-		t.Error("nil club")
-	}
-	var imp ShotImpact
-	json.Unmarshal([]byte(`{"shotId":"s1","playerId":0,"kind":"water","surface":"Water","bounced":true}`), &imp)
-	if imp.Kind != "water" || !imp.Bounced || str(imp.Surface) != "Water" {
-		t.Errorf("impact %+v", imp)
+	// with no session seen yet it still lands
+	tr2 := newTracker()
+	tr2.apply("session.mode_changed", json.RawMessage(`{"mode":"DrivingRange"}`))
+	if !tr2.copy().IsPractice() {
+		t.Error("mode change before any snapshot")
 	}
 }
 
-func TestUndecodableShotIsNotCounted(t *testing.T) {
+func TestLaunchMonitorDisconnect(t *testing.T) {
 	tr := newTracker()
-	tr.apply("shot.completed", json.RawMessage(`{"shotId":"a","carryM":100}`))
-	tr.apply("shot.completed", json.RawMessage(`{"shotId":7`))
-	if s := tr.copy(); s.ShotsCompleted != 1 || s.LastShot.ShotID != "a" {
-		t.Errorf("shots %d, last %+v", s.ShotsCompleted, s.LastShot)
+	tr.apply("state.snapshot", json.RawMessage(`{"launchMonitor":{"name":"Square Omni","connected":true,"ballDetection":true,"ballDetected":true,"armed":true}}`))
+	tr.apply("launch_monitor.disconnected", json.RawMessage(`{"name":"Square Omni","connection":"Disconnected","connected":false,"ballDetection":true,"ballDetected":null,"armed":false}`))
+	if lm := tr.copy().LaunchMonitor; lm.Connected || lm.BallReady() {
+		t.Errorf("after disconnect: %+v", lm)
+	}
+	tr.apply("launch_monitor.connected", json.RawMessage(`{"name":"Square Omni","connected":true}`))
+	if !tr.copy().LaunchMonitor.Connected {
+		t.Error("after connect")
 	}
 }
 

@@ -43,6 +43,9 @@ func TestPairingSavesTokenAndReusesIt(t *testing.T) {
 	if !c.CanControl() {
 		t.Fatalf("no control: %+v", c.Status())
 	}
+	if c.Status().MinorVersion != 1 {
+		t.Errorf("minor version from hello: %+v", c.Status())
+	}
 	if tok, _ := tokens.Load(); tok.Token != "PPA-TEST-1" {
 		t.Fatalf("token not saved: %+v", tok)
 	}
