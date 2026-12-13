@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -326,5 +327,50 @@ func TestEventsCallback(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no lie.changed callback")
+	}
+}
+
+func TestHelloCapabilitiesAndIDs(t *testing.T) {
+	m := newMock(t)
+	c := New(Config{URL: m.url(), ClientName: "t", RefreshInterval: -1})
+	var mu sync.Mutex
+	var pending []Status
+	c.OnChange(func() {
+		if s := c.Status(); s.State == StatePairingPending {
+			mu.Lock()
+			pending = append(pending, s)
+			mu.Unlock()
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "connected", func() bool { return c.Status().State == StateConnected })
+
+	s := c.Status()
+	if s.Game != "Pureplay" || s.ConnectionID != "c-1" || s.ClientID != "client-1" {
+		t.Errorf("ids: %+v", s)
+	}
+	if !s.Supports("shot.completed") || !s.Supports("SHOT.*") || !s.Supports("score.*") || s.Supports("wagers.updated") || s.Supports("replay.*") {
+		t.Errorf("Supports: %+v", s.Capabilities)
+	}
+	if !s.SupportsCommand("club.set") || s.SupportsCommand("aim.set") || !s.HasSnapshotSection("scorecard") || s.HasSnapshotSection("wagers") {
+		t.Errorf("commands/sections: %+v", s.Capabilities)
+	}
+	if !s.PairingExpires.IsZero() {
+		t.Errorf("PairingExpires kept after pairing: %v", s.PairingExpires)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(pending) == 0 {
+		t.Fatal("never saw pairing_pending")
+	}
+	if d := time.Until(pending[0].PairingExpires); d < 50*time.Second || d > 61*time.Second {
+		t.Errorf("PairingExpires in %v, want about 60 s", d)
+	}
+	s.Capabilities.Events[0] = "changed"
+	if c.Status().Capabilities.Events[0] == "changed" {
+		t.Error("Status shares Capabilities with the client")
 	}
 }

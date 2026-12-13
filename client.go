@@ -40,6 +40,33 @@ type Status struct {
 	// MinorVersion is the API minor version from hello (1 = API 1.1 additions available; 0 on
 	// older builds), known before the first snapshot.
 	MinorVersion int
+	Game         string // from hello, e.g. "Pureplay"
+	// ConnectionID changes on every socket and ServerInstanceID when Pureplay restarts: compare them
+	// to tell a dropped socket from a game restart.
+	ConnectionID string
+	// Capabilities is exactly what this Pureplay build supports (from hello); see Supports.
+	Capabilities Capabilities
+	// ClientID is the id Pureplay gave this app when it paired ("" before then).
+	ClientID string
+	// PairingExpires is when the approval prompt showing in Pureplay times out (StatePairingPending
+	// only; zero otherwise).
+	PairingExpires time.Time
+}
+
+// Supports reports whether this Pureplay build sends an event. name may be an exact name or a
+// family wildcard ("shot.*"), matched as a subscription filter is (case-insensitive). False before
+// hello has arrived.
+func (s Status) Supports(name string) bool { return s.Capabilities.has(s.Capabilities.Events, name) }
+
+// SupportsCommand reports whether this Pureplay build knows a command ("aim.set"). Whether the game
+// accepts it right now is Readiness.Allows.
+func (s Status) SupportsCommand(name string) bool {
+	return s.Capabilities.has(s.Capabilities.Commands, name)
+}
+
+// HasSnapshotSection reports whether this build's snapshot has a section ("scorecard", "wagers").
+func (s Status) HasSnapshotSection(name string) bool {
+	return s.Capabilities.has(s.Capabilities.SnapshotSections, name)
 }
 
 // Config sets up a Client. Only ClientName is required.
@@ -147,6 +174,7 @@ func (c *Client) Status() Status {
 	defer c.mu.Unlock()
 	s := c.status
 	s.Scopes = append([]string(nil), s.Scopes...)
+	s.Capabilities = s.Capabilities.clone()
 	return s
 }
 
@@ -168,6 +196,9 @@ func (c *Client) setStatus(s ConnState, msg string) { // c.mu held
 		c.logf("pureplay [%s] %s", s, msg)
 	}
 	c.status.State, c.status.Message = s, msg
+	if s != StatePairingPending {
+		c.status.PairingExpires = time.Time{}
+	}
 }
 
 // Retry reconnects now, also after a denial or a timed-out approval (which otherwise stop retrying).
@@ -277,6 +308,7 @@ func (c *Client) session(ctx context.Context) (time.Duration, bool) {
 				c.st = newTracker() // Pureplay restarted: drop cached state
 			}
 			c.status.ServerInstanceID, c.status.GameVersion, c.status.MinorVersion = h.ServerInstanceID, h.GameVersion, h.MinorVersion
+			c.status.Game, c.status.ConnectionID, c.status.Capabilities = h.Game, h.ConnectionID, h.Capabilities
 			c.setStatus(StatePairing, "Pairing")
 			c.mu.Unlock()
 			t, _ := c.cfg.Tokens.Load()
@@ -287,7 +319,14 @@ func (c *Client) session(ctx context.Context) (time.Duration, bool) {
 			c.send(map[string]any{"type": "pair", "id": "pair", "data": map[string]any{"client": c.cfg.ClientName, "version": c.cfg.ClientVersion, "token": tok}})
 			c.changed()
 		case "pairing.pending":
+			var p struct {
+				ExpiresInSec float64 `json:"expiresInSec"`
+			}
+			json.Unmarshal(m.Data, &p)
 			c.mu.Lock()
+			if p.ExpiresInSec > 0 {
+				c.status.PairingExpires = time.Now().Add(time.Duration(p.ExpiresInSec * float64(time.Second)))
+			}
 			c.setStatus(StatePairingPending, fmt.Sprintf("Approve %q in Pureplay (allow it to change aim and club for control).", c.cfg.ClientName))
 			c.mu.Unlock()
 			c.changed()
@@ -304,7 +343,7 @@ func (c *Client) session(ctx context.Context) (time.Duration, bool) {
 			}
 			paired = true
 			c.mu.Lock()
-			c.status.Scopes = p.Scopes
+			c.status.Scopes, c.status.ClientID = p.Scopes, p.ClientID
 			if contains(p.Scopes, "control") {
 				c.setStatus(StateConnected, "Connected with control")
 			} else {
