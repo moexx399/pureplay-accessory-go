@@ -1,6 +1,9 @@
 package accessory
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // ProtocolVersion is the Pureplay Accessory API version this package speaks.
 const ProtocolVersion = 1
@@ -39,19 +42,42 @@ type BagClub struct {
 
 // Hello is the first message on every connection, before pairing.
 type Hello struct {
-	Protocol         string `json:"protocol"` // "ppaccessory"
-	Version          int    `json:"version"`
-	MinorVersion     int    `json:"minorVersion"` // 1 from API 1.1; absent (0) on older builds
-	Game             string `json:"game"`
-	Paired           bool   `json:"paired"`           // always false: hello arrives before pairing
-	ServerInstanceID string `json:"serverInstanceId"` // changes when Pureplay restarts
-	ConnectionID     string `json:"connectionId"`
-	GameVersion      string `json:"gameVersion"`
-	Capabilities     struct {
-		Events           []string `json:"events"`
-		Commands         []string `json:"commands"`
-		SnapshotSections []string `json:"snapshotSections"`
-	} `json:"capabilities"`
+	Protocol         string       `json:"protocol"` // "ppaccessory"
+	Version          int          `json:"version"`
+	MinorVersion     int          `json:"minorVersion"` // 1 from API 1.1; absent (0) on older builds
+	Game             string       `json:"game"`
+	Paired           bool         `json:"paired"`           // always false: hello arrives before pairing
+	ServerInstanceID string       `json:"serverInstanceId"` // changes when Pureplay restarts
+	ConnectionID     string       `json:"connectionId"`
+	GameVersion      string       `json:"gameVersion"`
+	Capabilities     Capabilities `json:"capabilities"`
+}
+
+// Capabilities lists exactly what a Pureplay build supports: an event that isn't listed is never
+// sent. Use it to degrade gracefully on older or newer builds.
+type Capabilities struct {
+	Events           []string `json:"events"`
+	Commands         []string `json:"commands"`
+	SnapshotSections []string `json:"snapshotSections"`
+}
+
+// has matches name against list the way a subscription filter does: exact, or a trailing family
+// wildcard ("shot.*"), ignoring case.
+func (Capabilities) has(list []string, name string) bool {
+	name = strings.ToLower(name)
+	family, wild := strings.CutSuffix(name, "*")
+	for _, v := range list {
+		v = strings.ToLower(v)
+		if v == name || (wild && strings.HasPrefix(v, family)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Capabilities) clone() Capabilities {
+	return Capabilities{append([]string(nil), c.Events...), append([]string(nil), c.Commands...),
+		append([]string(nil), c.SnapshotSections...)}
 }
 
 // Readiness says whether the game is waiting for a shot and whether apps may steer it.

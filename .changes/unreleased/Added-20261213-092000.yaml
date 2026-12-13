@@ -1,0 +1,3 @@
+kind: Added
+body: 'Status carries what hello and pairing report: Capabilities (with Supports, which takes exact names or "family.*", SupportsCommand and HasSnapshotSection), Game, ConnectionID, ClientID, and PairingExpires while the approval prompt is up (#34)'
+time: 2026-12-13T09:20:00.000000-06:00

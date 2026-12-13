@@ -45,7 +45,10 @@ func newMock(t *testing.T) *mockPureplay {
 		m.conn, m.seq = c, 0
 		version := m.version
 		m.mu.Unlock()
-		m.write(map[string]any{"type": "hello", "data": map[string]any{"protocol": "ppaccessory", "version": version, "minorVersion": 1, "serverInstanceId": "srv-1", "gameVersion": "test"}})
+		m.write(map[string]any{"type": "hello", "data": map[string]any{"protocol": "ppaccessory", "version": version, "minorVersion": 1, "serverInstanceId": "srv-1", "gameVersion": "test",
+			"game": "Pureplay", "connectionId": "c-1", "paired": false,
+			"capabilities": map[string]any{"events": []string{"state.snapshot", "shot.launched", "shot.completed", "score.updated"},
+				"commands": []string{"aim.nudge", "club.set"}, "snapshotSections": []string{"session", "scorecard"}}}})
 		for {
 			mt, data, err := c.ReadMessage()
 			if err != nil {
