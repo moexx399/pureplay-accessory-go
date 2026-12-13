@@ -40,7 +40,7 @@ A complete program is in [`examples/watch`](examples/watch): `go run ./examples/
 
 Otherwise it reconnects with a 1 s → 30 s backoff, and drops cached state when Pureplay restarts. `Status()` reports where it stands; `CanControl()` says whether commands are allowed.
 
-**State.** `State()` returns the session, course, hole and pin, turn, readiness, players with their bags, ball and aim, the current lie, and the last shot (with launch ball speed). Derived answers:
+**State.** `State()` returns the session, course, hole and pin, turn, readiness, players with their bags, ball and aim, the current lie, and the last shot. `LastShot` carries the launch (`Launched`, including API 1.1 `Projected`), and the 1.1 `Measured` strike and `Club` data. `ShotClub.Measured()` / `ImpactPoint()` treat the zeros Pureplay sends for unmeasured values as missing. `ShotImpact` decodes `shot.impact`. Derived answers:
 
 | Method | Answer |
 |---|---|
