@@ -1,0 +1,3 @@
+kind: Added
+body: 'CommandError.RetryAfter carries the retryAfterMs of a rate_limited command (#11)'
+time: 2026-12-12T12:30:00.0000000-06:00
