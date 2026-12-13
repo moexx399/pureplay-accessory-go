@@ -100,4 +100,4 @@ To cut a release, run the **Prepare release** workflow from the Actions tab. It 
 
 ## License
 
-None chosen yet. Add a `LICENSE` file before publishing (MIT and Apache-2.0 are common for Go libraries).
+MIT. See [LICENSE](LICENSE).
