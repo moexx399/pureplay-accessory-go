@@ -1,3 +1,0 @@
-kind: Changed
-body: 'Snapshot.Shot and Snapshot.Ruling are typed (*ShotState, *Ruling) instead of raw JSON. Snapshots decode section by section and leniently: a field a newer Pureplay build changes no longer drops the whole snapshot, and Snapshot.DecodeErrors reports which sections did not fully match (#32)'
-time: 2026-12-13T09:01:00.000000-06:00
