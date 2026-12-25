@@ -21,29 +21,29 @@ jobs:
   prepare:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Batch unreleased changes
-        uses: miniscruff/changie-action@v3
+        uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4 # v3.0.1
         with:
-          version: latest
+          version: v1.27.0
           args: batch ${{ inputs.bump }}
 
       - name: Merge into CHANGELOG.md
-        uses: miniscruff/changie-action@v3
+        uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4 # v3.0.1
         with:
-          version: latest
+          version: v1.27.0
           args: merge
 
       - name: Read new version
         id: latest
-        uses: miniscruff/changie-action@v3
+        uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4 # v3.0.1
         with:
-          version: latest
+          version: v1.27.0
           args: latest
 
       - name: Open release PR
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           title: Release ${{ steps.latest.outputs.output }}
           branch: release/${{ steps.latest.outputs.output }}
