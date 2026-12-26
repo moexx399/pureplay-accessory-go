@@ -62,10 +62,12 @@ jobs:
   changelog:
     # Every PR needs a changie entry in .changes/unreleased.
     # Add the `skip-changelog` label for changes users won't notice.
-    # Release PRs are exempt: `changie batch` consumes the unreleased entries.
+    # Release PRs are exempt: `changie batch` consumes the unreleased entries. Only
+    # branches of this repository count, so a fork can't use the name to skip this.
     if: >-
       github.event_name == 'pull_request' &&
-      !startsWith(github.head_ref, 'release/') &&
+      !(startsWith(github.head_ref, 'release/') &&
+        github.event.pull_request.head.repo.full_name == github.repository) &&
       !contains(github.event.pull_request.labels.*.name, 'skip-changelog')
     runs-on: ubuntu-latest
     steps:
