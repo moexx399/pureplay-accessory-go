@@ -96,7 +96,7 @@ The changelog is managed by [changie](https://changie.dev). Every PR adds an ent
 changie new
 ```
 
-To cut a release, run the **Prepare release** workflow from the Actions tab. It batches the entries in `.changes/unreleased` into a new version (worked out from the change kinds, or the bump you pick), updates `CHANGELOG.md` and opens a `release/vX.Y.Z` PR. Merging that PR runs **Release**, which tags the version and publishes a GitHub release with the notes. While the module is below v1, breaking changes bump the minor version.
+To cut a release, run the **Prepare release** workflow from the Actions tab. It batches the entries in `.changes/unreleased` into a new version (worked out from the change kinds, or the bump you pick), updates `CHANGELOG.md` and opens a `release/vX.Y.Z` PR. Merging that PR runs **Release**. After the tests pass, it waits for approval (**Review deployments** on the run), then tags the version and publishes a GitHub release with the notes. While the module is below v1, breaking changes bump the minor version.
 
 ## License
 
